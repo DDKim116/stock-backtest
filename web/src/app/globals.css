@@ -25,6 +25,11 @@
   --nav: #fdfaf4; /* 아래·옆 메뉴 바탕 */
   --nav-on: #f8e8c8; /* 선택된 메뉴 뒤 */
   --tile-ink-strong: #fffdf9; /* 시총 지도 진한 칸 위 글자 */
+  /* 홈 계좌·지표 칩 (UI ④): 하늘 = 지수·지표 칩, 라벤더 = 모의 계좌 표식 */
+  --sky-soft: #e5eefa;
+  --on-sky: #4a5468;
+  --lav-soft: #e2dcf7;
+  --on-lav: #43379a;
   --mid: #4f7a00; /* 중간값·지정가 선 (라임) */
   /* 국내 관례: 상승 빨강 / 하락 파랑 */
   --up: #c2362c;
@@ -76,6 +81,10 @@
   --nav: #0e1117;
   --nav-on: transparent;
   --tile-ink-strong: currentColor;
+  --sky-soft: #142338;
+  --on-sky: #9db3d6;
+  --lav-soft: #262142;
+  --on-lav: #c4b8ff;
   --mid: #b5e655;
   --up: #f26d6d;
   --down: #5b9bf0;
@@ -123,6 +132,10 @@
   --nav: #0e1117;
   --nav-on: transparent;
   --tile-ink-strong: currentColor;
+  --sky-soft: #142338;
+  --on-sky: #9db3d6;
+  --lav-soft: #262142;
+  --on-lav: #c4b8ff;
   --mid: #b5e655;
   --up: #f26d6d;
   --down: #5b9bf0;
@@ -170,6 +183,10 @@
   --color-chart-main: var(--chart-main);
   --color-nav: var(--nav);
   --color-nav-on: var(--nav-on);
+  --color-sky-soft: var(--sky-soft);
+  --color-on-sky: var(--on-sky);
+  --color-lav-soft: var(--lav-soft);
+  --color-on-lav: var(--on-lav);
   --color-on-accent: var(--on-accent);
   --color-mid: var(--mid);
   --color-up: var(--up);

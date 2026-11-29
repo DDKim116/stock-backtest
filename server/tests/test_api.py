@@ -269,3 +269,38 @@ def test_kiwoom_probe_endpoint(client, monkeypatch):
     assert r.status_code == 200, r.text
     p = r.json()["probe"]
     assert p["ka10075"]["rows"] == 0 and p["ka10076"]["has_list"] and p["ka10076"]["parsed"] == 0
+
+
+def test_real_account_read_only_cached(client, monkeypatch):
+    """홈 실전 카드: 읽기 전용 · 키/계좌번호 없음 · 3분 캐시 · 키 없으면 saved=False · 실패도 캐시."""
+    from sbt.api import app as app_mod
+    from sbt.broker import kiwoom
+
+    app_mod._live_cache.pop("real-acct", None)
+    monkeypatch.setattr(kiwoom, "view", lambda: {"mock": {"saved": True}, "real": {"saved": False}})
+    assert client.get("/api/real/account").json() == {"saved": False}
+
+    calls = []
+    monkeypatch.setattr(kiwoom, "view", lambda: {"mock": {"saved": True}, "real": {"saved": True, "key_tail": "abcd"}})
+    monkeypatch.setattr(kiwoom, "cash", lambda mode: calls.append(("cash", mode)) or {"deposit": 0, "orderable": 0, "acct_no": "1234-5678"})
+    monkeypatch.setattr(kiwoom, "balance", lambda mode: calls.append(("bal", mode)) or {
+        "assets": 0, "total_eval": 0, "pnl": 0, "ret": 0, "holdings": [], "acct_no": "1234-5678"})
+    monkeypatch.setattr(kiwoom, "place_order", lambda *a, **k: pytest.fail("주문을 부르면 안 됨"), raising=False)
+    r = client.get("/api/real/account").json()
+    assert r["saved"] and r["cash"] == {"deposit": 0, "orderable": 0} and r["balance"]["assets"] == 0
+    assert "1234" not in str(r) and "abcd" not in str(r)  # 계좌번호·키 끝자리 안 나감
+    assert client.get("/api/real/account").json() == r  # 두 번째는 캐시
+    assert calls == [("cash", "real"), ("bal", "real")]
+
+    app_mod._live_cache.pop("real-acct", None)
+
+    def boom(mode):
+        calls.append(("boom", mode))
+        raise kiwoom.KiwoomError("실전 조회 실패")
+
+    monkeypatch.setattr(kiwoom, "cash", boom)
+    e1 = client.get("/api/real/account").json()
+    e2 = client.get("/api/real/account").json()
+    assert e1 == e2 == {"saved": True, "error": "실전 조회 실패"} and calls.count(("boom", "real")) == 1
+    assert kiwoom.ORDER_MODES == {"mock"}  # 실전 주문은 계속 막힘
+    app_mod._live_cache.pop("real-acct", None)

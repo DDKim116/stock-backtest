@@ -2034,6 +2034,27 @@ def auto_account():
         raise HTTPException(502, str(e))
 
 
+@app.get("/api/real/account", dependencies=[Depends(auth)])
+def real_account():
+    """홈의 실전 계좌 카드 (읽기 전용 · 주문 없음 · 계좌번호·키 안 돌려줌).
+    실전 키가 없으면 saved=False. 키움은 3분에 한 번만 부르고, 실패도 3분 동안 그대로 돌려준다."""
+    from ..broker import kiwoom
+
+    if not kiwoom.view().get("real", {}).get("saved"):
+        return {"saved": False}
+
+    def load():
+        try:
+            c, b = kiwoom.cash("real"), kiwoom.balance("real")
+            return {"saved": True, "at": dt.datetime.now().isoformat(timespec="seconds"),
+                    "cash": {"deposit": c.get("deposit"), "orderable": c.get("orderable")},
+                    "balance": {k: b.get(k) for k in ("assets", "total_eval", "pnl", "ret", "holdings")}}
+        except kiwoom.KiwoomError as e:
+            return {"saved": True, "error": str(e)[:120]}
+
+    return _live("real-acct", 180, load)
+
+
 # ---------------------------------------------------------------- 장중 실시간 감시 (알림만)
 _WATCH = None
 

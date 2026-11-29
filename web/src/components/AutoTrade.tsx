@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { api } from "@/lib/api";
-import { type Account, asTrade, pnlOf, sizeLabel, wonShort, type AutoStrategy, type AutoView, entryLabel, holdingIssues, man, md, type Plan, type Position, won } from "@/lib/auto";
+import { type Account, asTrade, pnlOf, sizeLabel, wonShort, type AutoStrategy, type AutoView, entryLabel, holdingIssues, man, md, type Plan, type Position, won, heldDays } from "@/lib/auto";
 import { pct, retClass, today } from "@/lib/format";
 import type { Bar, Strategy } from "@/lib/types";
 import { useBackClose } from "@/lib/useBackClose";
@@ -59,17 +59,6 @@ const ACCOUNTS: [string, string, boolean][] = [
   ["coin", "코인", false],
 ];
 
-// 체결일 다음 평일부터 오늘까지 (오늘이 평일이면 포함) — 서버의 보유 거래일 셈과 같은 방식, 공휴일은 빼지 못함
-function heldDays(entry: string, todayStr: string): number {
-  const d = new Date(entry + "T00:00:00Z");
-  const end = new Date(todayStr + "T00:00:00Z");
-  let n = 0;
-  for (d.setUTCDate(d.getUTCDate() + 1); d <= end; d.setUTCDate(d.getUTCDate() + 1)) {
-    const w = d.getUTCDay();
-    if (w !== 0 && w !== 6) n++;
-  }
-  return n;
-}
 const shiftDate = (d: string, days: number) => {
   const t = new Date(d + "T00:00:00Z");
   t.setUTCDate(t.getUTCDate() + days);

@@ -174,3 +174,15 @@ export function asTrade(x: { code: string; name: string; signal_date: string | n
     ret: pos?.ret ?? null, ret_opt: pos?.ret ?? null, mfe: null, mae: null,
   };
 }
+
+// 체결일 다음 평일부터 오늘까지 (오늘이 평일이면 포함) — 서버의 보유 거래일 셈과 같은 방식, 공휴일은 빼지 못함
+export function heldDays(entry: string, todayStr: string): number {
+  const d = new Date(entry + "T00:00:00Z");
+  const end = new Date(todayStr + "T00:00:00Z");
+  let n = 0;
+  for (d.setUTCDate(d.getUTCDate() + 1); d <= end; d.setUTCDate(d.getUTCDate() + 1)) {
+    const w = d.getUTCDay();
+    if (w !== 0 && w !== 6) n++;
+  }
+  return n;
+}
