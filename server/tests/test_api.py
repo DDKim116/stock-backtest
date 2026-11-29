@@ -304,3 +304,89 @@ def test_real_account_read_only_cached(client, monkeypatch):
     assert e1 == e2 == {"saved": True, "error": "실전 조회 실패"} and calls.count(("boom", "real")) == 1
     assert kiwoom.ORDER_MODES == {"mock"}  # 실전 주문은 계속 막힘
     app_mod._live_cache.pop("real-acct", None)
+
+
+def test_live_global_parses_and_falls_back(client, monkeypatch):
+    """미국 지수·환율: 야후 차트 응답 해석 · 엔은 100엔당 · 실패하면 마지막 값(stale) · 90초 캐시. 네트워크는 막는다."""
+    from sbt import live_global as lg
+    from sbt.api import app as app_mod
+
+    class Resp:
+        def __init__(self, sym):
+            self.sym = sym
+
+        def raise_for_status(self):
+            if self.sym in fail:
+                raise RuntimeError("down")
+
+        def json(self):
+            px = {"^GSPC": 6000.0, "^IXIC": 20000.0, "^DJI": 45000.0, "KRW=X": 1400.0, "JPYKRW=X": 9.3, "EURKRW=X": 1500.0}[self.sym]
+            return {"chart": {"result": [{"meta": {"regularMarketPrice": px, "chartPreviousClose": px / 1.01, "regularMarketTime": 1767225600}}]}}
+
+    class Sess:
+        def get(self, url, **kw):
+            calls.append(url)
+            return Resp(url.rsplit("/", 1)[1])
+
+    calls, fail = [], set()
+    monkeypatch.setattr(lg.requests, "Session", Sess)
+    lg._last.clear()
+    app_mod._live_cache.pop("global", None)
+    r = client.get("/api/live/global").json()
+    it = r["items"]
+    assert it["SP500"]["price"] == 6000.0 and it["SP500"]["change_pct"] == 1.0 and not it["SP500"]["stale"]
+    assert it["JPYKRW"]["price"] == 930.0 and it["USDKRW"]["name"] == "달러" and it["SP500"]["at"].startswith("2026-01-01T09:00")
+    assert "야후" in r["source"] and len(calls) == 6
+    assert client.get("/api/live/global").json() == r and len(calls) == 6  # 캐시
+    # 실패: 마지막 값을 stale 로
+    app_mod._live_cache.pop("global", None)
+    fail.update({"^GSPC"})
+    r2 = client.get("/api/live/global").json()["items"]
+    assert r2["SP500"]["stale"] and r2["SP500"]["price"] == 6000.0 and not r2["NASDAQ"]["stale"]
+    lg._last.clear()
+    app_mod._live_cache.pop("global", None)
+
+
+def test_live_global_concurrent_slow_is_coalesced(client, monkeypatch):
+    """느린 야후 + 동시 요청 3개: 실제 호출은 6번(한 번에 6종목) 이하, 전체 시간 상한, 늦은 종목은 stale."""
+    import threading
+    import time as _t
+
+    from sbt import live_global as lg
+    from sbt.api import app as app_mod
+
+    calls = []
+
+    class Resp:
+        def __init__(self, sym):
+            self.sym = sym
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"chart": {"result": [{"meta": {"regularMarketPrice": 100.0, "chartPreviousClose": 99.0, "regularMarketTime": 1767225600}}]}}
+
+    class Sess:
+        def get(self, url, **kw):
+            calls.append(url)
+            _t.sleep(3.0 if url.endswith("^DJI") else 0.3)  # 다우만 아주 느림
+            return Resp(url.rsplit("/", 1)[1])
+
+    monkeypatch.setattr(lg.requests, "Session", Sess)
+    monkeypatch.setattr(lg, "DEADLINE", 1.0)
+    lg._last.clear()
+    app_mod._live_cache.pop("global", None)
+    res, t0 = [], _t.time()
+    th = [threading.Thread(target=lambda: res.append(client.get("/api/live/global").json())) for _ in range(3)]
+    for x in th:
+        x.start()
+    for x in th:
+        x.join()
+    took = _t.time() - t0
+    assert len(calls) <= 6 and took < 2.5, (len(calls), took)
+    assert len(res) == 3 and all(r == res[0] for r in res)
+    it = res[0]["items"]
+    assert it["DOW"]["stale"] and it["DOW"]["price"] is None and not it["SP500"]["stale"]
+    lg._last.clear()
+    app_mod._live_cache.pop("global", None)

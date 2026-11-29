@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { api } from "@/lib/api";
 import { pct, retClass } from "@/lib/format";
 import { type AutoView, heldDays, pnlOf, type Position as Pos, stratOf, wonShort } from "@/lib/auto";
@@ -37,6 +37,24 @@ interface Daily {
   equity: { date: string; assets: number }[];
   start?: string | null;
   holidays?: string[];
+}
+interface GlobalQ {
+  items: Record<string, { name: string; price: number | null; change_pct?: number | null; at?: string | null; stale?: boolean }>;
+  source?: string;
+}
+function readLS(k: string, ok: string[]): string | null {
+  try {
+    const v = typeof window !== "undefined" ? localStorage.getItem(k) : null;
+    return v && ok.includes(v) ? v : null;
+  } catch {
+    return null;
+  }
+}
+function writeLS(k: string, v: string | null) {
+  try {
+    if (v) localStorage.setItem(k, v);
+    else localStorage.removeItem(k);
+  } catch {}
 }
 // 실전 보유 차트용 빈 전략 (내 체결만 보는 모드라 전략 표시는 그리지 않음)
 const NO_SPEC = { signal: "", exit: { exit_signal: "" }, entry: { type: "next_open", price: "" } } as unknown as Spec;
@@ -120,6 +138,18 @@ export default function Today({
   const [err, setErr] = useState<string | null>(null);
   const [now, setNow] = useState(kstNow);
   const [chart, setChart] = useState<{ trade: Trade; spec: Spec; real?: boolean } | null>(null);
+  const [global, setGlobal] = useState<GlobalQ | null>(null);
+  // 누른 계좌 카드 (실전/모의) → 보유 목록을 그 계좌 것만. 다시 누르면 전체. 이 기기에 기억
+  const [selAcct, setSelAcct] = useState<"real" | "mock" | null>(null);
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- 기억한 선택은 화면이 붙은 뒤에 읽는다 (정적 HTML 과 어긋나지 않게)
+    setSelAcct(readLS("sbt-home-acct", ["real", "mock"]) as "real" | "mock" | null);
+  }, []);
+  const pickAcct = (k: "real" | "mock") => {
+    const v = selAcct === k ? null : k;
+    setSelAcct(v);
+    writeLS("sbt-home-acct", v);
+  };
   const lastLoad = useRef(0); // 장 밖 2분에 한 번
   const lastDaily = useRef(0); // 손익 기록은 90초에 한 번
   const closeChart = useCallback(() => setChart(null), []);
@@ -143,6 +173,8 @@ export default function Today({
             }, () => {})]
           : []),
         api<Pulse>("/api/pulse").then(setPulse, () => {}),
+        // 미국 지수·환율 (서버가 90초 캐시 · 실패하면 마지막 값)
+        api<GlobalQ>("/api/live/global").then(setGlobal, () => {}),
         // 실전 계좌는 읽기만 (서버가 3분에 한 번만 키움을 부른다)
         api<RealAccount>("/api/real/account").then(setReal, () => setReal({ saved: false })),
       ];
@@ -210,21 +242,6 @@ export default function Today({
   const mockToday = dayBase != null && prevClose != null ? dayBase - prevClose : null;
   const mockCum = mockAssets != null ? (mockAssets / START - 1) * 100 : null;
 
-  // 누적 수익률(%) 선: 모의 = 시작 5천만 + 그날까지 판 손익(실거래 비용 뺀 값), 오늘은 들고 있는 종목 평가 포함.
-  // 실전은 기록이 생기면 같은 모양으로 겹친다 (지금은 실전 주문이 막혀 있어 비어 있음)
-  const mockLine = useMemo(() => {
-    if (!daily) return [];
-    const first = [daily.start, daily.days[0]?.date].filter(Boolean).sort()[0] as string | undefined;
-    const pts: { date: string; v: number }[] = first ? [{ date: first, v: 0 }] : [];
-    let c = 0;
-    for (const d of daily.days) {
-      c += d.pnl;
-      pts.push({ date: d.date, v: (c / START) * 100 });
-    }
-    if (acct?.balance.pnl != null && pts.length) pts.push({ date: now.date, v: ((c + acct.balance.pnl) / START) * 100 });
-    return pts.filter((p, i) => i === pts.length - 1 || pts[i + 1].date !== p.date);
-  }, [daily, acct, now.date]);
-
   const banner = approve && waiting.length > 0 && auto?.plan_date && (
     <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-2xl bg-accent-soft px-4 py-3">
       <span className="min-w-0">
@@ -281,16 +298,19 @@ export default function Today({
           {/* 계좌 두 장: 실전(꿀색) · 모의(라벤더) */}
           <div className="grid grid-cols-2 gap-2 fold:gap-3">
             <AccountCard
+              selected={selAcct === "real"}
+              onPick={() => pickAcct("real")}
               kind="real"
               tag="실전"
               title="키움 실전"
               amount={realReady ? rb!.assets : null}
               empty={!real?.saved ? "실전 키 없음 · 준비 중" : real.error ? "조회 안 됨 · 준비 중" : "준비 중 · 실전 주문 막힘"}
               main={realReady ? { label: "평가", v: rb!.pnl } : null}
-              lines={realReady ? [`보유 ${rb!.holdings.length}`, `현금 ${man(real!.cash?.orderable)}`] : []}
-              note={realReady ? "조회만 · 실전 주문 막힘" : undefined}
+              lines={realReady ? [`보유 ${rb!.holdings.length}`, `현금 ${man(real!.cash?.orderable)}`, "조회만 · 주문 막힘"] : []}
             />
             <AccountCard
+              selected={selAcct === "mock"}
+              onPick={() => pickAcct("mock")}
               kind="mock"
               tag="모의"
               title={auto?.strategies.length ? `자동 ${auto.strategies.map((x) => x.name).join(" · ")}` : "키움 모의투자"}
@@ -305,10 +325,12 @@ export default function Today({
               note={at ? `${at} 기준` : undefined}
             />
           </div>
+          <Explain label="계좌 금액 기준">
+            <p className="text-[11px] text-faint">모의 카드는 키움 모의 계좌 금액 기준 · 손익 그래프의 %는 실거래 비용 기준이라 다를 수 있어요</p>
+          </Explain>
           {auto && !auto.key_saved && <p className="text-xs text-warning">설정 → 키움 연결에 키를 넣으면 실시간 값이 보입니다.</p>}
 
-          <ReturnChart mock={mockLine} real={[]} realStart={null} />
-
+          {/* 실전 주문이 시작되고 실전 일별 기록이 생기면, 따로 그래프를 두지 않고 이 손익 그래프에 실전 선을 겹친다 */}
           {auto && (
             <PnlChart
               assets={acct?.balance.assets ?? null}
@@ -320,18 +342,27 @@ export default function Today({
         </div>
 
         <div className="min-w-0 space-y-3">
-          {/* 보유: 모의 + 실전 */}
-          <section className="rounded-2xl border border-border bg-card p-4" aria-label="보유 종목">
-            <div className="flex items-baseline justify-between">
+          {/* 보유: 모의 + 실전 (계좌 카드를 누르면 그 계좌 것만) */}
+          <section className="rounded-2xl border border-border bg-card px-4 py-3" aria-label="보유 종목">
+            <div className="flex items-baseline justify-between gap-2">
               <h3 className="font-bold">보유</h3>
-              <span className="text-xs text-muted">
-                {realReady && `실전 ${rb!.holdings.length} · `}모의 {active.length}
-              </span>
+              {selAcct ? (
+                <span className="flex items-center gap-2 text-xs">
+                  <span className={selAcct === "real" ? "font-semibold text-accent" : "font-semibold text-on-lav"}>{selAcct === "real" ? "실전만" : "모의만"}</span>
+                  <button type="button" onClick={() => pickAcct(selAcct)} className="min-h-8 text-muted underline-offset-2 hover:underline">
+                    전체 보기
+                  </button>
+                </span>
+              ) : (
+                <span className="text-xs text-muted">
+                  {realReady && `실전 ${rb!.holdings.length} · `}모의 {active.length}
+                </span>
+              )}
             </div>
-            {(sess === "장 마감" || sess === "장 전") && active.length > 0 && (
+            {(sess === "장 마감" || sess === "장 전") && active.length > 0 && selAcct !== "real" && (
               <Swap
                 label="현재가"
-                className="mt-1 text-[11px] text-warning"
+                className="mt-0.5 text-[11px] text-warning"
                 short={<p>현재가는 시간외 값일 수 있어요 · 자동 매도는 정규장(09:00~15:30)에서만</p>}
               >
                 <p>
@@ -339,71 +370,72 @@ export default function Today({
                 </p>
               </Swap>
             )}
-            <div className="mt-1 divide-y divide-border">
-              {active.length === 0 && !(realReady && rb!.holdings.length) && <p className="py-3 text-sm text-faint">보유 종목이 없습니다.</p>}
-              {realReady &&
-                rb!.holdings.map((h) => (
-                  <button key={`r-${h.code}`} type="button" onClick={() => openReal(h)} className="grid min-h-12 w-full grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2 py-2 text-left">
-                    <AcctTag kind="real" />
-                    <span className="min-w-0">
-                      <span className="block truncate text-sm font-medium">{h.name}</span>
-                      <span className="tabular text-[11px] text-faint">
-                        {h.qty.toLocaleString("ko-KR")}주 · {won(h.avg_price)} → {won(h.price)}
+            {(() => {
+              const showReal = selAcct !== "mock" && realReady ? rb!.holdings : [];
+              const showMock = selAcct !== "real" ? active : [];
+              return (
+                <div className="mt-0.5 divide-y divide-border">
+                  {showReal.length === 0 && showMock.length === 0 && (
+                    <p className="py-2.5 text-sm text-faint">
+                      {selAcct !== "real"
+                        ? "보유 종목이 없습니다."
+                        : !real?.saved
+                          ? "실전 키 없음 · 조회 안 됨"
+                          : real.error
+                            ? "실전 계좌 조회 실패 · 잠시 뒤 다시 확인해요"
+                            : "실전 보유 종목이 없습니다."}
+                    </p>
+                  )}
+                  {showReal.map((h) => (
+                    <button key={`r-${h.code}`} type="button" onClick={() => openReal(h)} className="block w-full py-1.5 text-left">
+                      <span className="flex items-center gap-2">
+                        <AcctTag kind="real" />
+                        <span className="min-w-0 flex-1 truncate text-sm font-medium">{h.name}</span>
+                        <span className={`tabular whitespace-nowrap text-base font-extrabold leading-tight ${retClass(h.ret)}`}>{pct(h.ret, 2, true)}</span>
                       </span>
-                    </span>
-                    <span className={`tabular whitespace-nowrap text-right text-base font-extrabold ${retClass(h.ret)}`}>{pct(h.ret, 2, true)}</span>
-                  </button>
-                ))}
-              {active.slice(0, 6).map((p) => {
-                const q = quotes[p.code];
-                const r = q ? (q.price / p.entry_price - 1) * 100 : null;
-                const hold = (p as unknown as { hold_days?: number | null }).hold_days ?? stratOf(auto!, p.strategy_id)?.rules.hold ?? null;
-                return (
-                  <button key={p.id} type="button" onClick={() => open(p)} className="w-full py-2 text-left">
-                    <span className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2">
-                      <AcctTag kind="mock" />
-                      <span className="min-w-0">
-                        <span className="flex items-center gap-1.5 truncate text-sm font-medium">
+                      <span className="tabular block text-[11px] leading-snug text-muted">{h.qty.toLocaleString("ko-KR")}주 · 앱 규칙 없음</span>
+                      <span className="tabular block text-[11px] leading-snug text-faint">
+                        매수 {won(h.avg_price)} · 현재 {won(h.price)}
+                      </span>
+                    </button>
+                  ))}
+                  {showMock.slice(0, 6).map((p) => {
+                    const q = quotes[p.code];
+                    const r = q ? (q.price / p.entry_price - 1) * 100 : null;
+                    const hold = (p as unknown as { hold_days?: number | null }).hold_days ?? stratOf(auto!, p.strategy_id)?.rules.hold ?? null;
+                    return (
+                      <button key={p.id} type="button" onClick={() => open(p)} className="block w-full py-1.5 text-left">
+                        {/* 1줄: 표식 · 종목 · 수익률 / 2줄: 매수일 · n일째 / 3줄: 매수가 · 목표가 · 현재가 (+ 손절~목표 막대) */}
+                        <span className="flex items-center gap-2">
+                          <AcctTag kind="mock" />
                           <span className="h-2 w-2 shrink-0 rounded-sm" style={{ background: color(p) }} aria-hidden />
-                          {p.name}
+                          <span className="min-w-0 flex-1 truncate text-sm font-medium">{p.name}</span>
+                          <span className={`tabular whitespace-nowrap text-base font-extrabold leading-tight ${retClass(r)}`}>{pct(r, 2, true)}</span>
                         </span>
-                        <span className="tabular text-[11px] text-faint">
-                          {p.held ?? heldDays(p.entry_date, now.date)}일째{hold ? `/${hold}` : ""} · {won(p.entry_price)} → {q ? won(q.price) : "–"}
+                        <span className="tabular block text-[11px] leading-snug text-muted">
+                          {md(p.entry_date)} 매수 · {p.held ?? heldDays(p.entry_date, now.date)}일째{hold ? `/${hold}` : ""}
                           {p.status === "closing" ? ` · ${p.exit_reason} 매도 중` : ""}
                         </span>
-                      </span>
-                      <span className={`tabular whitespace-nowrap text-right text-base font-extrabold ${retClass(r)}`}>{pct(r, 2, true)}</span>
-                    </span>
-                    <StopTarget p={p} price={q?.price ?? null} />
-                  </button>
-                );
-              })}
-              {active.length > 6 && (
-                <button type="button" onClick={() => onGo("auto")} className="min-h-10 w-full text-left text-xs text-accent">
-                  외 {active.length - 6}종목 · 모두 보기
-                </button>
-              )}
-            </div>
+                        <span className="flex items-center gap-2">
+                          <span className="tabular min-w-0 flex-1 text-[11px] leading-snug text-faint">
+                            매수 {won(p.entry_price)} · 목표 {p.target_price ? won(p.target_price) : "–"} · 현재 {q ? won(q.price) : "–"}
+                          </span>
+                          <StopTarget p={p} price={q?.price ?? null} />
+                        </span>
+                      </button>
+                    );
+                  })}
+                  {showMock.length > 6 && (
+                    <button type="button" onClick={() => onGo("auto")} className="min-h-10 w-full text-left text-xs text-accent">
+                      외 {showMock.length - 6}종목 · 모두 보기
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
           </section>
 
-          {/* 시장: 하늘색 칩 */}
-          <button type="button" onClick={() => onGo("market")} className="block w-full rounded-2xl border border-border bg-card p-4 text-left" aria-label="시장 탭으로">
-            <span className="block font-bold">시장</span>
-            <span className="tabular mt-2 grid grid-cols-2 gap-2">
-              {(["KOSPI", "KOSDAQ"] as const).map((k) => {
-                const q = index?.[k];
-                return (
-                  <Chip key={k} label={k === "KOSPI" ? "코스피" : "코스닥"} value={q ? pct(q.change_pct, 1, true) : "–"} cls={retClass(q?.change_pct ?? null)} sub={q ? q.price.toLocaleString("ko-KR", { maximumFractionDigits: 2 }) : undefined} />
-                );
-              })}
-              <Chip
-                label="공포·탐욕"
-                value={pulse?.kr?.available && pulse.kr.score != null ? `${Math.round(pulse.kr.score)} ${pulse.kr.label ?? ""}` : "–"}
-                cls={pulse?.kr?.score != null ? (pulse.kr.score < 45 ? "text-down" : pulse.kr.score > 55 ? "text-up" : "") : ""}
-              />
-              <Chip label="VIX" value={pulse?.us?.available && pulse.us.value != null ? pulse.us.value.toFixed(1) : "–"} sub={pulse?.us?.label} plain />
-            </span>
-          </button>
+          <MarketCard index={index} pulse={pulse} global={global} onMarket={() => onGo("market")} />
 
           {/* 다음 일정 */}
           <section className="rounded-2xl border border-border bg-card p-4" aria-label="다음 일정">
@@ -483,7 +515,7 @@ function AcctTag({ kind }: { kind: "real" | "mock" }) {
   );
 }
 
-// 계좌 카드: 금액 크게 · 오늘(또는 평가) 손익 · 누적·보유·현금
+// 계좌 카드 (낮게): 금액 크게 · 손익 한 줄 · 보조 한 줄. 누르면 그 계좌를 고름 (테두리에 계좌 색 빛)
 function AccountCard({
   kind,
   tag,
@@ -493,6 +525,8 @@ function AccountCard({
   main,
   lines,
   note,
+  selected,
+  onPick,
 }: {
   kind: "real" | "mock";
   tag: string;
@@ -502,25 +536,35 @@ function AccountCard({
   main: { label: string; v: number | null } | null;
   lines: string[];
   note?: string;
+  selected: boolean;
+  onPick: () => void;
 }) {
+  const ring = kind === "real" ? "var(--accent-fill)" : "var(--on-lav)";
   return (
-    <section
-      className={`flex min-w-0 flex-col gap-1.5 rounded-2xl border bg-card p-3 fold:p-4 ${kind === "real" ? "border-accent-fill/60 border-[1.5px]" : "border-border"}`}
-      aria-label={`${tag} 계좌`}
+    <button
+      type="button"
+      onClick={onPick}
+      aria-pressed={selected}
+      aria-label={`${tag} 계좌${selected ? " (고름 · 보유 목록에 이 계좌만)" : " · 누르면 보유 목록에 이 계좌만"}`}
+      className={`flex min-w-0 flex-col gap-0.5 rounded-2xl border bg-card px-3 py-2.5 text-left motion-safe:transition-shadow motion-safe:duration-200 ${
+        kind === "real" ? "border-[1.5px] border-accent-fill/60" : "border-border"
+      } ${selected ? "!border-[var(--r)] ring-[1.5px] ring-[var(--r)] motion-safe:shadow-[0_0_16px_1px_var(--g)]" : ""}`}
+      // 고른 카드: 계좌 색 테두리 + (움직임 줄이기 설정이 아니면) 은은한 빛
+      style={{ ["--r" as string]: ring, ["--g" as string]: `color-mix(in srgb, ${ring} 55%, transparent)` }}
     >
-      <div className="flex items-center justify-between gap-2">
+      <span className="flex items-center justify-between gap-2">
         <AcctTag kind={kind} />
-        <span className="min-w-0 truncate text-[11px] text-muted">{title}</span>
-      </div>
+        <span className="min-w-0 truncate text-[11px] text-muted">{note ?? title}</span>
+      </span>
       {amount != null ? (
         <>
-          <span className="tabular whitespace-nowrap text-[clamp(1.35rem,4.4vw,2rem)] font-extrabold leading-tight">{man(amount)}</span>
-          {main && (
-            <span className={`tabular whitespace-nowrap text-sm font-bold ${retClass(main.v)}`}>
-              {main.label} {main.v == null ? "–" : `${main.v > 0 ? "+" : ""}${man(main.v)}`}
-            </span>
-          )}
-          <span className="tabular flex flex-wrap gap-x-2 text-xs text-muted">
+          <span className="tabular whitespace-nowrap text-[clamp(1.35rem,4.2vw,1.9rem)] font-extrabold leading-none">{man(amount)}</span>
+          <span className="tabular flex flex-wrap items-baseline gap-x-2 text-xs leading-snug text-muted">
+            {main && (
+              <span className={`whitespace-nowrap text-sm font-bold ${retClass(main.v)}`}>
+                {main.label} {main.v == null ? "–" : `${main.v > 0 ? "+" : ""}${man(main.v)}`}
+              </span>
+            )}
             {lines.map((l) => (
               <span key={l} className="whitespace-nowrap">
                 {l}
@@ -529,17 +573,16 @@ function AccountCard({
           </span>
         </>
       ) : (
-        <span className="py-2 text-sm font-semibold text-muted">{empty}</span>
+        <span className="py-1 text-sm font-semibold text-muted">{empty}</span>
       )}
-      {note && <span className="text-[11px] text-faint">{note}</span>}
-    </section>
+    </button>
   );
 }
 
 // 시장 칩 (하늘색)
 function Chip({ label, value, cls = "", sub, plain }: { label: string; value: string; cls?: string; sub?: string; plain?: boolean }) {
   return (
-    <span className={`flex min-w-0 flex-col rounded-xl px-3 py-2 ${plain ? "bg-background" : "bg-sky-soft"}`}>
+    <span className={`flex min-w-0 flex-col justify-center rounded-xl px-3 py-2 ${plain ? "bg-background" : "bg-sky-soft"}`}>
       <span className={`text-[11px] ${plain ? "text-muted" : "text-on-sky"}`}>{label}</span>
       <b className={`whitespace-nowrap text-base ${cls}`}>{value}</b>
       {sub && <span className="truncate text-[11px] text-muted">{sub}</span>}
@@ -547,99 +590,125 @@ function Chip({ label, value, cls = "", sub, plain }: { label: string; value: st
   );
 }
 
-// 누적 수익률(%): 실전·모의를 같은 축에 겹쳐 본다. 실전이 시작되면 '실전 시작' 표시
-type Pt = { date: string; v: number };
-function ReturnChart({ mock, real, realStart }: { mock: Pt[]; real: Pt[]; realStart: string | null }) {
-  const [range, setRange] = useState<"1m" | "3m" | "all">("3m");
-  const lastDate = [...mock, ...real].map((p) => p.date).sort().at(-1);
-  if (!lastDate || mock.length + real.length < 2) return null;
-  const days = range === "1m" ? 31 : range === "3m" ? 92 : 100_000;
-  const from = new Date(new Date(lastDate + "T00:00:00Z").getTime() - days * 86400e3).toISOString().slice(0, 10);
-  const m = mock.filter((p) => p.date >= from);
-  const r = real.filter((p) => p.date >= from);
-  // 기간 처음을 0% 로 다시 맞춘다
-  const rebase = (pts: Pt[]) => (pts.length ? pts.map((p) => ({ date: p.date, v: ((1 + p.v / 100) / (1 + pts[0].v / 100) - 1) * 100 })) : pts);
-  const mm = rebase(m);
-  const rr = rebase(r);
-  const dates = [...new Set([...mm, ...rr].map((p) => p.date))].sort();
-  if (dates.length < 2) return null;
-  const vals = [0, ...mm.map((p) => p.v), ...rr.map((p) => p.v)];
-  const lo = Math.min(...vals);
-  const hi = Math.max(...vals);
-  const W = 420;
-  const H = 200;
-  const x = (d: string) => (dates.indexOf(d) / (dates.length - 1)) * W;
-  const y = (v: number) => (hi > lo ? H - 10 - ((v - lo) / (hi - lo)) * (H - 20) : H / 2);
-  const path = (pts: Pt[]) => pts.map((p) => `${x(p.date).toFixed(1)},${y(p.v).toFixed(1)}`).join(" ");
-  const endM = mm.at(-1)?.v ?? null;
-  const endR = rr.at(-1)?.v ?? null;
+// 시장 카드: 앞면 = 국장(코스피·코스닥·공포탐욕·VIX), 뒷면 = 미장·환율. 카드를 누르거나 옆으로 밀면 뒤집힘.
+// 시장 탭으로는 작은 '시장 ›' 링크로. 고른 면은 이 기기에 기억, 움직임 줄이기 설정이면 바로 바뀜
+function MarketCard({
+  index,
+  pulse,
+  global,
+  onMarket,
+}: {
+  index: Record<string, IndexQ> | null;
+  pulse: Pulse | null;
+  global: GlobalQ | null;
+  onMarket: () => void;
+}) {
+  const [back, setBack] = useState(false);
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- 기억한 면은 화면이 붙은 뒤에 읽는다
+    setBack(readLS("sbt-home-market", ["back"]) === "back");
+  }, []);
+  const flip = () => {
+    setBack((b) => {
+      writeLS("sbt-home-market", b ? null : "back");
+      return !b;
+    });
+  };
+  const start = useRef<{ x: number; y: number } | null>(null);
+  const g = global?.items ?? {};
+  const num = (v: number | null | undefined, nd = 2) => (v == null ? "–" : v.toLocaleString("ko-KR", { maximumFractionDigits: nd, minimumFractionDigits: nd }));
+  const ats = Object.values(g).map((x) => x.at).filter(Boolean).sort() as string[];
+  const at = ats.at(-1);
+  const stale = Object.values(g).some((x) => x.stale);
+  const chg = (k: string) => g[k]?.change_pct ?? null;
   return (
     <InfoGroup>
-      <section className="space-y-2 rounded-2xl border border-border bg-card p-4" aria-label="누적 수익률">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+      <section className="rounded-2xl border border-border bg-card p-4" aria-label="시장">
+        <div className="flex items-center justify-between gap-2">
           <h3 className="flex items-center font-bold">
-            누적 수익률
-            <InfoButton label="누적 수익률" />
+            시장
+            <InfoButton label="시장 카드" />
           </h3>
-          <span className="flex gap-1 text-xs" role="group" aria-label="기간">
-            {(
-              [
-                ["1m", "1달"],
-                ["3m", "3달"],
-                ["all", "전체"],
-              ] as const
-            ).map(([k, l]) => (
-              <button
-                key={k}
-                type="button"
-                aria-pressed={range === k}
-                onClick={() => setRange(k)}
-                className={`min-h-8 rounded-full px-3 ${range === k ? "bg-accent-chip font-bold text-on-accent-chip" : "bg-background text-muted"}`}
-              >
-                {l}
-              </button>
-            ))}
+          <span className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={flip}
+              aria-pressed={back}
+              aria-label={back ? "국장 보기" : "미장·환율 보기"}
+              className="min-h-9 rounded-full border border-border px-3 text-xs text-muted"
+            >
+              {back ? "국장 ↺" : "미장·환율 ↻"}
+            </button>
+            <button type="button" onClick={onMarket} className="min-h-9 px-2 text-xs font-semibold text-accent">
+              시장 ›
+            </button>
           </span>
         </div>
-        <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" className="h-44 w-full fold:h-52" role="img" aria-label={`누적 수익률 · 모의 ${endM == null ? "–" : pct(endM, 1, true)}${endR != null ? ` · 실전 ${pct(endR, 1, true)}` : ""}`}>
-          <line x1={0} x2={W} y1={y(0)} y2={y(0)} stroke="var(--border)" strokeDasharray="3 4" vectorEffect="non-scaling-stroke" />
-          {mm.length > 1 && <polyline points={path(mm)} fill="none" stroke="var(--series-1)" strokeWidth={2.2} vectorEffect="non-scaling-stroke" />}
-          {rr.length > 1 && (
-            <>
-              <polygon points={`${x(rr[0].date)},${y(0)} ${path(rr)} ${x(rr.at(-1)!.date)},${y(0)}`} fill="var(--accent-chip)" opacity={0.45} />
-              <polyline points={path(rr)} fill="none" stroke="var(--chart-main)" strokeWidth={3.2} vectorEffect="non-scaling-stroke" />
-            </>
-          )}
-          {realStart && dates.includes(realStart) && (
-            <line x1={x(realStart)} x2={x(realStart)} y1={0} y2={H} stroke="var(--chart-main)" strokeDasharray="2 3" vectorEffect="non-scaling-stroke" />
-          )}
-        </svg>
-        <div className="tabular flex flex-wrap gap-x-4 gap-y-1 text-sm">
-          <span className="whitespace-nowrap font-bold" style={{ color: "var(--chart-main)" }}>
-            ● 실전 {endR == null ? <span className="font-normal text-muted">기록 없음 · 주문 막힘</span> : pct(endR, 1, true)}
-          </span>
-          <span className="whitespace-nowrap font-bold" style={{ color: "var(--series-1)" }}>
-            ● 모의 {endM == null ? "–" : pct(endM, 1, true)} <span className="text-[11px] font-normal text-muted">실거래 비용 기준</span>
-          </span>
-          {endM != null && endR != null && <span className="whitespace-nowrap text-muted">차이 {pct(endR - endM, 1, true)}p</span>}
-        </div>
-        <Explain label="누적 수익률">
-          <p className="text-[11px] text-faint">
-            고른 기간 처음을 0%로 · 실거래 비용 기준: 모의 = 시작 5,000만 + 판 손익(실거래 수수료·세금 뺀 값), 오늘은 들고 있는 종목 평가 포함 (위 계좌 카드는 키움 추정자산 기준이라 조금 다를 수 있어요) · 실전 주문이 시작되면 실전 선이 같이 그려져요
+        <Explain label="시장 카드">
+          <p className="mt-1 text-[11px] text-faint">
+            카드를 누르거나 옆으로 밀면 국장 ↔ 미장·환율 · 환율은 숫자가 오르면(원화 약세) 빨강, 내리면(원화 강세) 파랑 · 미장·환율은 야후 시세라 늦을 수 있어요(시각은 소스 기준)
           </p>
         </Explain>
+        {/* 카드 몸통: 누르거나 밀면 뒤집힘 (키보드는 위 버튼) */}
+        <div
+          className="mt-2 [perspective:900px]"
+          onPointerDown={(e) => (start.current = { x: e.clientX, y: e.clientY })}
+          onPointerUp={(e) => {
+            const s0 = start.current;
+            start.current = null;
+            if (!s0) return;
+            const dx = e.clientX - s0.x;
+            const dy = e.clientY - s0.y;
+            if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy)) flip(); // 옆으로 밀기
+            else if (Math.abs(dx) < 8 && Math.abs(dy) < 8) flip(); // 누르기
+          }}
+        >
+          <div
+            className={`tabular grid motion-safe:transition-transform motion-safe:duration-500 [transform-style:preserve-3d] ${back ? "[transform:rotateY(180deg)]" : ""}`}
+          >
+            {/* 앞면: 국장 */}
+            {/* 앞면은 뒷면 높이에 맞춰 두 줄을 고르게 채운다 */}
+            <div className="col-start-1 row-start-1 grid h-full auto-rows-fr grid-cols-2 gap-2 [backface-visibility:hidden]" aria-hidden={back}>
+              {(["KOSPI", "KOSDAQ"] as const).map((k) => {
+                const q = index?.[k];
+                return (
+                  <Chip key={k} label={k === "KOSPI" ? "코스피" : "코스닥"} value={q ? pct(q.change_pct, 1, true) : "–"} cls={retClass(q?.change_pct ?? null)} sub={q ? q.price.toLocaleString("ko-KR", { maximumFractionDigits: 2 }) : undefined} />
+                );
+              })}
+              <Chip
+                label="공포·탐욕"
+                value={pulse?.kr?.available && pulse.kr.score != null ? `${Math.round(pulse.kr.score)} ${pulse.kr.label ?? ""}` : "–"}
+                cls={pulse?.kr?.score != null ? (pulse.kr.score < 45 ? "text-down" : pulse.kr.score > 55 ? "text-up" : "") : ""}
+              />
+              <Chip label="VIX" value={pulse?.us?.available && pulse.us.value != null ? pulse.us.value.toFixed(1) : "–"} sub={pulse?.us?.label} plain />
+            </div>
+            {/* 뒷면: 미장 · 환율 */}
+            <div className="col-start-1 row-start-1 grid grid-cols-3 gap-1.5 [backface-visibility:hidden] [transform:rotateY(180deg)]" aria-hidden={!back}>
+              {(["SP500", "NASDAQ", "DOW"] as const).map((k) => (
+                <Chip key={k} label={g[k]?.name ?? k} value={g[k]?.change_pct != null ? pct(chg(k), 1, true) : "–"} cls={retClass(chg(k))} sub={num(g[k]?.price, 0)} />
+              ))}
+              {(["USDKRW", "JPYKRW", "EURKRW"] as const).map((k) => (
+                <Chip key={k} label={g[k]?.name ?? k} value={num(g[k]?.price, k === "USDKRW" ? 1 : 1)} cls={retClass(chg(k))} sub={g[k]?.change_pct != null ? pct(chg(k), 2, true) : undefined} plain />
+              ))}
+              <p className="col-span-3 text-[11px] text-faint">
+                야후 · 늦을 수 있음{at ? ` · ${+at.slice(5, 7)}/${+at.slice(8, 10)} ${at.slice(11, 16)} 기준` : ""}
+                {stale && " · 일부는 마지막 값"}
+              </p>
+            </div>
+          </div>
+        </div>
       </section>
     </InfoGroup>
   );
 }
 
-// 넓은 화면: 손절선(왼쪽)~목표가(오른쪽) 사이 현재가 위치
+// 손절선(왼쪽)~목표가(오른쪽) 사이 현재가 위치: 보유 3줄 오른쪽에 얇게 (넓은 칸에서만)
 function StopTarget({ p, price }: { p: Pos; price: number | null }) {
-  if (!p.stop_price || !p.target_price || price == null) return <span className="hidden md:block" />;
+  if (!p.stop_price || !p.target_price || price == null) return null;
   const f = Math.min(1, Math.max(0, (price - p.stop_price) / (p.target_price - p.stop_price)));
   return (
-    <span className="relative hidden h-1.5 rounded-full bg-background md:block" title="손절 ← → 목표">
-      <span className="absolute top-1/2 h-2.5 w-1 -translate-y-1/2 rounded-sm bg-foreground" style={{ left: `calc(${f * 100}% - 2px)` }} />
+    <span className="relative hidden h-1 w-14 shrink-0 rounded-full bg-background sm:block" title="손절 ← → 목표" aria-hidden>
+      <span className="absolute top-1/2 h-2 w-1 -translate-y-1/2 rounded-sm bg-foreground" style={{ left: `calc(${f * 100}% - 2px)` }} />
     </span>
   );
 }

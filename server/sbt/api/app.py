@@ -1743,21 +1743,44 @@ def broker_test(mode: str):
 # ---------------------------------------------------------------- 실시간 시세 (키움, 화면용)
 _live_cache: dict = {}
 _live_lock = threading.Lock()
+_live_inflight: dict[str, threading.Lock] = {}  # 키별 '받는 중' 잠금
 
 
 def _live(key: str, ttl: float, fn):
-    """같은 요청은 ttl 초 동안 저장해 둔 값을 준다 (여러 화면이 동시에 열려도 키움 호출은 한 번)."""
+    """같은 요청은 ttl 초 동안 저장해 둔 값을 준다 (여러 화면이 동시에 열려도 키움 호출은 한 번).
+    이미 같은 키를 받는 중이면 새로 부르지 않는다: 지난 값이 있으면 그것을 바로 주고, 없으면 끝날 때까지 기다려 그 결과를 준다."""
     with _live_lock:
         hit = _live_cache.get(key)
         if hit and time.time() - hit[0] < ttl:
             return hit[1]
-    v = fn()
-    with _live_lock:
-        _live_cache[key] = (time.time(), v)
-        if len(_live_cache) > 500:
-            for k in sorted(_live_cache, key=lambda k: _live_cache[k][0])[:250]:
-                _live_cache.pop(k, None)
-    return v
+        klock = _live_inflight.setdefault(key, threading.Lock())
+    if not klock.acquire(blocking=False):  # 누가 받는 중
+        if hit:
+            return hit[1]
+        with klock:  # 처음 받는 중이면 끝날 때까지 기다린다
+            pass
+        with _live_lock:
+            done = _live_cache.get(key)
+        if done:
+            return done[1]
+        klock.acquire()  # 앞 요청이 실패(예외)했으면 직접 부른다
+    try:
+        with _live_lock:  # 기다리는 사이 다른 요청이 채웠을 수 있다
+            hit2 = _live_cache.get(key)
+            if hit2 and time.time() - hit2[0] < ttl:
+                return hit2[1]
+        v = fn()
+        with _live_lock:
+            _live_cache[key] = (time.time(), v)
+            if len(_live_cache) > 500:
+                for k in sorted(_live_cache, key=lambda k: _live_cache[k][0])[:250]:
+                    _live_cache.pop(k, None)
+                    lk = _live_inflight.get(k)
+                    if lk is not None and k != key and not lk.locked():
+                        _live_inflight.pop(k, None)  # 키별 잠금도 함께 정리 (시세 키가 계속 바뀌어도 쌓이지 않게)
+        return v
+    finally:
+        klock.release()
 
 
 def _live_mode() -> str:
@@ -2032,6 +2055,14 @@ def auto_account():
         return _live("acct", 5, lambda: {"cash": kiwoom.cash("mock"), "balance": kiwoom.balance("mock")})
     except kiwoom.KiwoomError as e:
         raise HTTPException(502, str(e))
+
+
+@app.get("/api/live/global", dependencies=[Depends(auth)])
+def live_global():
+    """홈 시장 카드 뒷면: S&P 500 · 나스닥 · 다우 · 달러·엔·유로 환율 (읽기 전용 · 90초 캐시 · 실패하면 마지막 값)."""
+    from .. import live_global as lg
+
+    return _live("global", 90, lg.fetch)
 
 
 @app.get("/api/real/account", dependencies=[Depends(auth)])
