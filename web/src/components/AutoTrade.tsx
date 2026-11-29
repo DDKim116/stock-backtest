@@ -7,9 +7,10 @@ import { pct, retClass, today } from "@/lib/format";
 import type { Bar, Strategy } from "@/lib/types";
 import { useBackClose } from "@/lib/useBackClose";
 import { type LiveQuote, useLiveQuotes } from "@/lib/useLiveQuotes";
-import { useWide } from "@/lib/useWide";
+import { useRoomy, useWide } from "@/lib/useWide";
 import AutoCompare from "./AutoCompare";
 import NumInput from "./NumInput";
+import { CalendarDay, CalendarMonth, type CalEntry, EntryFooter, entryTrade, kstToday, useDaily } from "./TradeCalendar";
 import TradeChart from "./TradeChart";
 import WatchCard from "./WatchCard";
 import { Explain, InfoButton, InfoGroup, Swap } from "./ui/Info";
@@ -76,7 +77,15 @@ const shiftDate = (d: string, days: number) => {
 };
 
 // 매매 → 키움 자동. 넓은 화면: 왼쪽 목록(오늘 | 설정) + 오른쪽 고른 종목. 좁은 화면: 한 단, 종목을 누르면 바로 전체 화면 차트
-export default function AutoTrade({ onFlash }: { onFlash: (m: string) => void }) {
+export default function AutoTrade({
+  onFlash,
+  jumpDate,
+  onJumpUsed,
+}: {
+  onFlash: (m: string) => void;
+  jumpDate?: string | null; // 홈 손익 막대에서 고른 날 → 달력의 그날로
+  onJumpUsed?: () => void;
+}) {
   const [v, setV] = useState<AutoView | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -84,7 +93,19 @@ export default function AutoTrade({ onFlash }: { onFlash: (m: string) => void })
   const [showLog, setShowLog] = useState(false);
   const [acct, setAcct] = useState<Account | null>(null);
   const wide = useWide();
-  const [view, setView] = useState<"today" | "settings">("today");
+  const roomy = useRoomy(); // 64rem 이상: 기대치 vs 실제를 오른쪽 칸에, 그보다 좁은 폴드 폭은 두 단 아래 전체 폭으로
+  const [view, setView] = useState<"today" | "calendar" | "settings">(jumpDate ? "calendar" : "today");
+  // 매매 달력: 보는 달 · 고른 날 (접었다 펴도 그대로)
+  const [calMonth, setCalMonth] = useState(() => (jumpDate ?? kstToday()).slice(0, 7));
+  const [calDay, setCalDay] = useState<string | null>(jumpDate ?? null);
+  useEffect(() => {
+    if (jumpDate) onJumpUsed?.(); // 한 번 쓰면 비운다 (다시 매매 탭에 와도 '오늘'부터)
+  }, [jumpDate, onJumpUsed]);
+  const daily = useDaily(view === "calendar");
+  // 달력에서 연 전체 화면 차트: 그날 목록 안에서 이전/다음
+  const [calChart, setCalChart] = useState<{ list: CalEntry[]; at: number } | null>(null);
+  const closeCalChart = useCallback(() => setCalChart(null), []);
+  const calBack = useBackClose(!!calChart, closeCalChart);
   const [sel, setSel] = useState<Key | null>(null); // 오른쪽 칸에 보이는 종목 (접었다 펴도 그대로)
   const [chart, setChart] = useState<Key | null>(null); // 전체 화면 차트로 연 종목
   // 차트로 연 종목이 목록에서 사라져도(팔림 등) 차트는 닫힐 때까지 그대로 보이게 열 때의 모습을 같이 둔다
@@ -174,7 +195,8 @@ export default function AutoTrade({ onFlash }: { onFlash: (m: string) => void })
         pick(k);
       }} />
 
-      <div className="fold:grid fold:grid-cols-[340px_minmax(0,1fr)] fold:items-start fold:gap-4">
+      {/* 두 단: 폴드 폭은 1:1 (오른쪽이 좁아 숫자가 깨지지 않게), 태블릿·노트북(64rem~)은 왼쪽 400px */}
+      <div className="fold:grid fold:grid-cols-2 fold:items-start fold:gap-4 lg:grid-cols-[400px_minmax(0,1fr)]">
         {/* 왼쪽(좁은 화면에서는 전부): 계좌 칩 → 오늘 | 설정 → 목록 */}
         <div className="min-w-0 space-y-3">
           <AccountChips onFlash={onFlash} />
@@ -182,6 +204,7 @@ export default function AutoTrade({ onFlash }: { onFlash: (m: string) => void })
             {(
               [
                 ["today", "오늘"],
+                ["calendar", "달력"],
                 ["settings", "설정"],
               ] as const
             ).map(([k, l]) => (
@@ -197,22 +220,40 @@ export default function AutoTrade({ onFlash }: { onFlash: (m: string) => void })
             ))}
           </div>
 
-          {view === "today" ? (
+          {view === "calendar" ? (
+            <>
+              <CalendarMonth data={daily} month={calMonth} setMonth={(m) => {
+                  setCalMonth(m);
+                  setCalDay(null); // 달을 옮기면 고른 날을 비운다 (홈에서 그날로 들어온 경우는 처음에 그 달로 열림)
+                }} day={calDay} setDay={setCalDay} onFlash={onFlash} />
+              {!wide && (
+                <CalendarDay
+                  data={daily}
+                  day={calDay}
+                  v={v}
+                  onClear={() => setCalDay(null)}
+                  onOpen={(list, at) => {
+                    calBack.push();
+                    setCalChart({ list, at });
+                  }}
+                />
+              )}
+            </>
+          ) : view === "today" ? (
             <>
               <StatusLine v={v} acct={acct} />
               <Candidates ctx={ctx} sel={wide ? sel : null} onPick={pick} />
               <Holdings ctx={ctx} positions={active} sel={wide ? sel : null} onPick={pick} />
               {closed.length > 0 && (
                 <section className="space-y-1 rounded-xl border border-border bg-card p-4 text-sm">
-                  <div className="font-medium">
-                    전략대로 청산 {v.stats.n}건{" "}
-                    <span className="text-xs text-muted">
-                      · 수익 {v.stats.win}건 · 평균 <span className={retClass(v.stats.avg)}>{pct(v.stats.avg, 2, true)}</span> (수수료·세금 전)
-                    </span>
-                  </div>
+                  <div className="font-semibold">전략대로 청산 {v.stats.n}건</div>
                   <div className="text-xs text-muted">
-                    청산 손익 합계{" "}
-                    <span className={`tabular font-semibold ${retClass(closedPnl)}`}>{wonShort(closedPnl)}</span> (직접 매도 포함 {closedAll.length}건, 수수료·세금 전)
+                    수익 {v.stats.win}건 · 평균 <span className={`tabular ${retClass(v.stats.avg)}`}>{pct(v.stats.avg, 2, true)}</span>
+                    <span className="block text-[11px] text-faint">수수료·세금 전</span>
+                  </div>
+                  <div className="pt-1 text-sm">
+                    청산 손익 합계 <span className={`tabular whitespace-nowrap font-semibold ${retClass(closedPnl)}`}>{wonShort(closedPnl)}</span>
+                    <span className="block text-[11px] text-faint">직접 매도 포함 {closedAll.length}건 · 수수료·세금 전</span>
                   </div>
                   {v.stats_manual.n > 0 && (
                     <div className="text-xs text-muted">
@@ -313,26 +354,60 @@ export default function AutoTrade({ onFlash }: { onFlash: (m: string) => void })
         {/* 오른쪽(넓은 화면만): 고른 종목 요약 + 작은 차트 + '전체 화면으로 크게' · 안 골랐으면 계좌 요약 */}
         {wide && (
           <aside
-            className={`min-w-0 space-y-3 ${view === "today" ? "sticky top-4 max-h-[calc(100dvh-2rem)] overflow-y-auto" : ""}`}
-            aria-label="고른 종목"
+            className={`min-w-0 space-y-3 ${view !== "settings" ? "sticky top-4 max-h-[calc(100dvh-2rem)] overflow-y-auto" : ""}`}
+            aria-label={view === "calendar" ? "고른 날" : "고른 종목"}
           >
-            {selItem ? (
+            {view === "calendar" ? (
+              <CalendarDay
+                data={daily}
+                day={calDay}
+                v={v}
+                onClear={() => setCalDay(null)}
+                onOpen={(list, at) => {
+                  calBack.push();
+                  setCalChart({ list, at });
+                }}
+              />
+            ) : selItem ? (
               <ItemPanel key={`${sel!.kind}-${sel!.id}`} ctx={ctx} item={selItem} onFull={() => openChart(sel!, selItem)} onClear={() => setSel(null)} />
             ) : (
               <>
                 <AccountSummary ctx={ctx} acct={acct} active={active} />
-                {view === "today" && <AutoCompare />}
+                {view === "today" && roomy && <AutoCompare />}
               </>
             )}
             {view === "settings" && (
               <>
-                <AutoCompare />
+                {roomy && <AutoCompare />}
                 <WatchCard onFlash={onFlash} />
               </>
             )}
           </aside>
         )}
       </div>
+      {/* 폴드 폭(37.5~64rem): 기대치 vs 실제는 오른쪽 칸이 좁아 표가 깨지므로 두 단 아래 전체 폭으로 */}
+      {wide && !roomy && view !== "calendar" && <AutoCompare />}
+
+      {calChart && (() => {
+        const e = calChart.list[calChart.at];
+        const sidOf = e.kind === "sell" ? e.it.strategy_id : e.b.strategy_id;
+        const st = strat(sidOf);
+        if (!st) return null;
+        const code = e.kind === "sell" ? e.it.code : e.b.code;
+        return (
+          <TradeChart
+            key={`cal-${e.date}-${calChart.at}`}
+            trade={entryTrade(e)}
+            spec={st.spec}
+            dataset="kr"
+            currency="KRW"
+            onClose={calBack.close}
+            subtitle={e.kind === "sell" ? `${md(e.it.entry_date)} 매수 → ${md(e.date)} ${e.it.reason ?? "매도"}` : `${md(e.date)} 매수`}
+            head={<PriceHead q={quotes[code]} />}
+            footer={<EntryFooter list={calChart.list} at={calChart.at} go={(d) => setCalChart({ ...calChart, at: calChart.at + d })} />}
+          />
+        );
+      })()}
 
       {chart && chartItem && (() => {
         const st = strat(sid(chartItem.p));
@@ -459,7 +534,8 @@ function TopAlerts({ ctx, acct, waiting, onSettings, onCheck }: { ctx: Ctx; acct
 
 function AccountChips({ onFlash }: { onFlash: (m: string) => void }) {
   return (
-    <div className="-mx-1 flex items-center gap-1.5 overflow-x-auto px-1 pb-0.5" role="group" aria-label="계좌">
+    <div>
+    <div className="flex flex-wrap items-center gap-1" role="group" aria-label="계좌">
       {ACCOUNTS.map(([k, label, ready]) => (
         <button
           key={k}
@@ -468,7 +544,7 @@ function AccountChips({ onFlash }: { onFlash: (m: string) => void }) {
           aria-disabled={!ready || undefined}
           title={ready ? undefined : "준비 중"}
           onClick={() => !ready && onFlash(`${label}은 준비 중이에요 · 지금은 키움 모의투자 자동만 있어요`)}
-          className={`min-h-9 shrink-0 whitespace-nowrap rounded-full px-3 text-sm ${
+          className={`min-h-9 shrink-0 whitespace-nowrap rounded-full px-2.5 text-[13px] ${
             k === "mock" ? "bg-accent-chip font-semibold text-on-accent-chip" : "border border-dashed border-border text-faint"
           }`}
         >
@@ -476,7 +552,8 @@ function AccountChips({ onFlash }: { onFlash: (m: string) => void }) {
           {!ready && <span className="sr-only"> (준비 중)</span>}
         </button>
       ))}
-      <span className="shrink-0 text-[11px] text-faint">점선 = 준비 중</span>
+    </div>
+    <p className="mt-0.5 text-[11px] text-faint">점선 칩은 준비 중</p>
     </div>
   );
 }
@@ -537,9 +614,9 @@ function StatusLine({ v, acct }: { v: AutoView; acct: Account | null }) {
       <div className="space-y-1 rounded-xl border border-border bg-card px-3 py-2 text-xs">
         <div className="flex items-center gap-2">
           <span className={`shrink-0 font-semibold ${alive ? "text-accent" : "text-critical"}`}>● {alive ? "작동 중" : "멈춤?"}</span>
-          <span className="min-w-0 flex-1 truncate text-muted">
+          <span className="min-w-0 flex-1 text-muted">
             {v.settings.enabled ? "켜짐" : "꺼짐"} · {v.settings.mode === "auto" ? "완전 자동" : "승인 모드"} ·{" "}
-            {last ? `확인 ${st.last_tick!.slice(11, 19)}${ago != null ? ` (${ago}초 전)` : ""}` : "기록 없음"}
+            {last ? `확인 ${st.last_tick!.slice(11, 19)}${ago != null ? ` (${agoText(ago)})` : ""}` : "기록 없음"}
           </span>
           <InfoButton label="작동 상태" />
         </div>
@@ -552,17 +629,21 @@ function StatusLine({ v, acct }: { v: AutoView; acct: Account | null }) {
           return old ? <div className="text-faint">지나간 오류 {msg} · 지금은 정상</div> : <div className="text-warning">마지막 오류 {msg}</div>;
         })()}
         <Explain label="작동 상태">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border pt-1.5">
-            <span className="tabular text-muted">
-              오늘 매수 {mark(st.buy_done, "08:50")} · 기간만료 {mark(st.expire_done, "14:32")} · 마무리 {mark(st.close_done, "15:32")}
-            </span>
-            {v.version && <span className="tabular text-faint">버전 {v.version}</span>}
+          <div className="space-y-0.5 border-t border-border pt-1.5">
+            <ul className="tabular space-y-0.5 text-muted">
+              <li>오늘 매수 {mark(st.buy_done, "08:50")}</li>
+              <li>기간만료 {mark(st.expire_done, "14:32")}</li>
+              <li>마무리 {mark(st.close_done, "15:32")}</li>
+              {v.version && <li className="text-faint">버전 {v.version}</li>}
+            </ul>
+            <div className="flex flex-wrap gap-2 pt-1">
             <button type="button" onClick={copy} className="min-h-8 rounded-md border border-border px-2 py-0.5 text-muted">
               {copied ? "복사됨 ✓" : "진단 복사"}
             </button>
             <button type="button" onClick={probe} className="min-h-8 rounded-md border border-border px-2 py-0.5 text-muted">
               {probed ?? "키움 응답 점검"}
             </button>
+            </div>
           </div>
         </Explain>
       </div>
@@ -790,6 +871,14 @@ function Holdings({ ctx, positions, sel, onPick }: { ctx: Ctx; positions: Positi
   );
 }
 
+// 마지막 확인이 얼마나 지났는지: 59초 전 · 12분 전 · 3시간 전 · 2일 전
+function agoText(sec: number): string {
+  if (sec < 60) return `${Math.max(0, sec)}초 전`;
+  if (sec < 3600) return `${Math.floor(sec / 60)}분 전`;
+  if (sec < 86400) return `${Math.floor(sec / 3600)}시간 전`;
+  return `${Math.floor(sec / 86400)}일 전`;
+}
+
 const posNote = (p: Position) =>
   p.status === "closing" ? `${p.exit_reason} 매도 중` : p.status === "check" ? "확인 필요" : p.carry ? `다음 장 시작에 ${p.carry} 이어서` : `${md(p.entry_date)} 매수`;
 
@@ -918,7 +1007,8 @@ function ItemStats({ ctx, item }: { ctx: Ctx; item: Item }) {
     ];
   }
   return (
-    <dl className="tabular grid grid-cols-4 gap-1 text-center">
+    <div className="@container">
+    <dl className="tabular grid grid-cols-2 gap-1 text-center @sm:grid-cols-4">
       {rows.map(([k, val, cls]) => (
         <div key={k} className="min-w-0 rounded-lg bg-background px-1 py-1.5">
           <dt className="truncate text-[11px] text-muted">{k}</dt>
@@ -926,6 +1016,7 @@ function ItemStats({ ctx, item }: { ctx: Ctx; item: Item }) {
         </div>
       ))}
     </dl>
+    </div>
   );
 }
 
@@ -1088,23 +1179,28 @@ function MiniChart({
 // 오른쪽 칸 (아무것도 안 골랐을 때): 계좌 요약
 function AccountSummary({ ctx, acct, active }: { ctx: Ctx; acct: Account | null; active: Position[] }) {
   const { v } = ctx;
-  const cells: [string, string, string?][] = [
+  const cells = [
     ["추정자산", acct ? won(acct.balance.assets) : "–"],
     ["평가손익", acct ? won(acct.balance.pnl) : "–", retClass(acct?.balance.pnl)],
     ["주문가능", acct ? won(acct.cash.orderable) : "–"],
-    ["보유", `${active.length}종목${acct ? ` · 키움 ${acct.balance.holdings.length}` : ""}`],
-  ];
+    ["보유", `${active.length}종목`, "", acct ? `키움 ${acct.balance.holdings.length}` : undefined],
+  ] as [string, string, string?, string?][];
   return (
     <section className="space-y-2 rounded-xl border border-border bg-card p-4" aria-label="계좌 요약">
       <h3 className="font-semibold">키움 모의투자 계좌</h3>
-      <dl className="tabular grid grid-cols-2 gap-2">
-        {cells.map(([k, val, cls]) => (
-          <div key={k} className="rounded-lg bg-background px-3 py-2">
-            <dt className="text-xs text-muted">{k}</dt>
-            <dd className={`text-lg font-semibold ${cls ?? ""}`}>{val}</dd>
-          </div>
-        ))}
-      </dl>
+      <div className="@container">
+        <dl className="tabular grid grid-cols-1 gap-1.5 @md:grid-cols-2">
+          {cells.map(([k, val, cls, sub]) => (
+            <div key={k} className="flex items-baseline justify-between gap-3 rounded-lg bg-background px-3 py-2">
+              <dt className="shrink-0 text-xs text-muted">{k}</dt>
+              <dd className={`whitespace-nowrap text-right text-lg font-semibold ${cls ?? ""}`}>
+                {val}
+                {sub && <span className="ml-1.5 text-xs font-normal text-muted">· {sub}</span>}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      </div>
       {!acct && <p className="text-xs text-faint">{v.key_saved ? "키움 계좌를 아직 못 읽었어요 (설정의 '계좌 새로고침')" : "키움 키를 넣으면 계좌 값이 보입니다"}</p>}
       <p className="text-xs text-faint">왼쪽 목록에서 종목을 누르면 여기에 요약과 차트가 나와요.</p>
     </section>

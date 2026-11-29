@@ -108,6 +108,9 @@ export default function App() {
   const [restored, setRestored] = useState(false); // 저장된 화면을 읽기 전에는 덮어쓰지 않도록
   const [restoredAt, setRestoredAt] = useState<string | null>(null);
   const clearPrefill = useCallback(() => setJournalPrefill(null), []);
+  // 홈 손익 막대 → 매매 탭 키움 자동 달력의 그날
+  const [calJump, setCalJump] = useState<string | null>(null);
+  const clearCalJump = useCallback(() => setCalJump(null), []);
   const [detail, setDetail] = useState<SingleResult | null>(null);
   const [running, setRunning] = useState(false);
   const [runSpec, setRunSpec] = useState<Spec>(DEFAULT_SPEC);
@@ -357,6 +360,11 @@ export default function App() {
             setTab(t);
             window.scrollTo({ top: 0 });
           }}
+          onTradeCalendar={(d) => {
+            setCalJump(d);
+            setTab("auto");
+            window.scrollTo({ top: 0 });
+          }}
         />
       )}
 
@@ -521,7 +529,7 @@ export default function App() {
             </span>
           </div>
           {/* 장중 실시간 감시(WatchCard)는 키움 자동 화면의 '설정'으로 옮김 */}
-          <AutoTrade onFlash={flash} />
+          <AutoTrade onFlash={flash} jumpDate={calJump} onJumpUsed={clearCalJump} />
         </div>
       )}
       {!needLogin && tab === "paper" && (

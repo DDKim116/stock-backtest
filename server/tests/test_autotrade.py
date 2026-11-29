@@ -1985,3 +1985,35 @@ def test_view_positions_carry_server_held_days(env):
     v = a.view("2026-10-28")
     p = [x for x in v["positions"] if x["status"] != "closed"][0]
     assert p["held"] == a._held_days(p["entry_date"], dt.date(2026, 10, 28))
+
+
+def test_daily_calendar_buys_and_holidays(env):
+    """매매 달력용: 진입일별 매수 목록(buys) · 휴장일(holidays) 추가, 기존 필드·값은 그대로."""
+    a, kw, runner, sent = env
+    sid = a.settings()["strategies"][0]["id"]
+    open_id = _pos(a, "000001", "가", "2026-11-16", qty=10, price=10_000)
+    now = "2026-11-18T15:40:00"
+    closed_id = a._x("""INSERT INTO at_positions (code, name, qty, entry_date, entry_price, target_price, stop_price, status,
+                        exit_reason, exit_date, exit_price, ret, sold_qty, sold_amount, created_at, updated_at, strategy_id, hold_days)
+                        VALUES ('000002','나',20,'2026-11-13',5000,5500,4650,'closed','목표','2026-11-17',5500,10.0,20,110000,?,?,?,5)""",
+                     (now, now, sid))
+    a._x("INSERT INTO at_equity (date, assets, pnl, ts) VALUES ('2026-11-17', 50100000, 100000, 'x')")
+    d = a.daily()
+    # 기존 필드
+    assert {"days", "equity", "start", "slip", "buy_amount", "sell_amount"} <= d.keys()
+    day = d["days"][0]
+    assert day["date"] == "2026-11-17" and len(day["items"]) == 1
+    buy, sell = 5000 * 20, 110000
+    net = sell - buy - (buy * autotrade.REAL_FEE + sell * (autotrade.REAL_FEE + autotrade.REAL_TAX))
+    it = day["items"][0]
+    assert day["pnl"] == round(net) == it["pnl"] and it["reason"] == "목표" and it["entry_date"] == "2026-11-13"
+    assert it["ret"] == round(net / buy * 100, 2) and it["strategy_id"] == sid
+    assert it["id"] == closed_id and it["qty"] == 20 and it["entry_price"] == 5000 and it["exit_price"] == 5500
+    assert d["equity"] == [{"date": "2026-11-17", "assets": 50100000}] and d["start"] == "2026-11-13"
+    assert d["buy_amount"] == 10 * 10_000 + 20 * 5000 and d["sell_amount"] == 110000
+    # 새 필드: 진입일별 매수 (들고 있는 것 · 판 것 모두, 날짜순)
+    assert [(b["date"], b["code"], b["qty"], b["entry_price"], b["status"]) for b in d["buys"]] == [
+        ("2026-11-13", "000002", 20, 5000, "closed"), ("2026-11-16", "000001", 10, 10_000, "open")]
+    assert {b["id"] for b in d["buys"]} == {open_id, closed_id} and all(b["strategy_id"] == sid for b in d["buys"])
+    # 휴장일 (주말 제외)
+    assert "2026-12-25" in d["holidays"] and d["holidays"] == sorted(d["holidays"])

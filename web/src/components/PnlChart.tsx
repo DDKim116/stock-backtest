@@ -47,7 +47,17 @@ const won = (v: number) => (v >= 1e8 ? `${(v / 1e8).toLocaleString("ko-KR", { ma
 const tone = (v: number) => (v > 0 ? "text-up" : v < 0 ? "text-down" : "text-muted");
 
 // 날마다 판 종목들의 손익(막대, 누르면 종목) + 계좌 금액(꺾은선)
-export default function PnlChart({ assets, unrealized, colorOf }: { assets?: number | null; unrealized?: number | null; colorOf?: (sid: number | null) => string }) {
+export default function PnlChart({
+  assets,
+  unrealized,
+  colorOf,
+  onCalendar,
+}: {
+  assets?: number | null;
+  unrealized?: number | null;
+  colorOf?: (sid: number | null) => string;
+  onCalendar?: (date: string) => void; // 고른 날을 매매 탭 달력에서 보기
+}) {
   const [data, setData] = useState<Daily | null>(null);
   const [range, setRange] = useState<Range>("1m");
   const [pick, setPick] = useState<string | null>(null);
@@ -241,6 +251,11 @@ export default function PnlChart({ assets, unrealized, colorOf }: { assets?: num
             <span className="font-semibold">{md(sel.date)} 판 종목 {sel.items.length}</span>
             <span className={`tabular font-semibold ${tone(sel.pnl)}`}>{man(sel.pnl)}</span>
           </div>
+          {onCalendar && (
+            <button type="button" onClick={() => onCalendar(sel.date)} className="min-h-9 text-xs font-semibold text-accent">
+              매매 달력에서 이 날 보기 ›
+            </button>
+          )}
           <div className="divide-y divide-border">
             {sel.items.map((it, i) => (
               <div key={it.code + i} className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-baseline gap-3 py-1.5 text-sm">

@@ -13,9 +13,24 @@ function subscribe(cb: () => void) {
 }
 
 export function useWide(): boolean {
+  return useMedia(Q, subscribe);
+}
+
+// 태블릿·노트북처럼 더 넓은 화면 (64rem = 1024px 이상)
+const ROOMY = "(min-width: 64rem)";
+const subRoomy = (cb: () => void) => {
+  const m = window.matchMedia(ROOMY);
+  m.addEventListener("change", cb);
+  return () => m.removeEventListener("change", cb);
+};
+export function useRoomy(): boolean {
+  return useMedia(ROOMY, subRoomy);
+}
+
+function useMedia(q: string, sub: (cb: () => void) => () => void): boolean {
   return useSyncExternalStore(
-    subscribe,
-    () => window.matchMedia(Q).matches,
+    sub,
+    () => window.matchMedia(q).matches,
     () => false,
   );
 }

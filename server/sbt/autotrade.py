@@ -329,7 +329,10 @@ class Auto:
             d["items"].append({"code": r["code"], "name": r["name"], "strategy_id": r["strategy_id"] or first,
                                "slip": round((r["exit_price"] / r["exit_ref"] - 1) * 100, 2) if r.get("exit_ref") and r.get("exit_price") else None,
                                "reason": r["exit_reason"], "ret": round(net / buy * 100, 2) if buy else r["ret"],
-                               "pnl": round(net), "entry_date": r["entry_date"]})
+                               "pnl": round(net), "entry_date": r["entry_date"],
+                               # 화면(매매 달력)에서 차트를 열 때 쓰는 값 (읽기 전용으로 더함)
+                               "id": r["id"], "entry_price": r["entry_price"], "exit_price": r["exit_price"],
+                               "qty": int(r["sold_qty"])})
         for d in days.values():
             d["pnl"], d["gross"], d["cost"] = round(d["pnl"]), round(d["gross"]), round(d["cost"])
             d["items"].sort(key=lambda x: x["pnl"], reverse=True)
@@ -339,9 +342,16 @@ class Auto:
         tot = self._q("""SELECT COALESCE(SUM(entry_price * qty), 0) buy, COALESCE(SUM(sold_amount), 0) sell
                          FROM at_positions WHERE entry_price > 0""")[0]
         slips = [x["slip"] for d in days.values() for x in d["items"] if x.get("slip") is not None]
+        # 매매 달력: 진입(체결)일별 매수 목록 — 지금 들고 있는 것·판 것 모두 (읽기 전용)
+        buys = [{"date": b["entry_date"], "id": b["id"], "plan_id": b["plan_id"], "code": b["code"], "name": b["name"],
+                 "qty": int(b["qty"]), "entry_price": b["entry_price"], "strategy_id": b["strategy_id"] or first,
+                 "status": b["status"]}
+                for b in self._q("""SELECT id, plan_id, code, name, qty, entry_price, entry_date, strategy_id, status
+                                    FROM at_positions WHERE entry_price > 0 AND entry_date IS NOT NULL ORDER BY entry_date, id""")]
         return {"days": sorted(days.values(), key=lambda x: x["date"]), "equity": eq, "start": start,
                 "slip": {"n": len(slips), "avg": round(sum(slips) / len(slips), 2) if slips else None},
-                "buy_amount": round(tot["buy"]), "sell_amount": round(tot["sell"])}
+                "buy_amount": round(tot["buy"]), "sell_amount": round(tot["sell"]),
+                "buys": buys, "holidays": sorted(KRX_HOLIDAYS)}
 
     def remove_strategy(self, sid: int) -> None:
         s = self.settings()

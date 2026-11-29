@@ -79,7 +79,15 @@ function asTrade(p: Pos): Trade {
 }
 
 // 홈 '오늘': 자동 매매 현황·보유 종목 실시간·다음 일정·지수·실시간 감시를 한 화면에
-export default function Today({ onGo, newsCount }: { onGo: (tab: "auto" | "paper" | "run" | "market" | "calendar") => void; newsCount: number }) {
+export default function Today({
+  onGo,
+  onTradeCalendar,
+  newsCount,
+}: {
+  onGo: (tab: "auto" | "paper" | "run" | "market" | "calendar") => void;
+  onTradeCalendar?: (date: string) => void; // 손익 막대에서 고른 날 → 매매 탭 달력
+  newsCount: number;
+}) {
   const [auto, setAuto] = useState<AutoView | null>(null);
   const [acct, setAcct] = useState<Account | null>(null);
   const [quotes, setQuotes] = useState<Record<string, Quote>>({});
@@ -232,6 +240,7 @@ export default function Today({ onGo, newsCount }: { onGo: (tab: "auto" | "paper
           assets={acct?.balance.assets ?? null}
           unrealized={acct?.balance.pnl ?? null}
           colorOf={(sid) => auto.strategies.find((x) => x.id === sid)?.color ?? "var(--faint)"}
+          onCalendar={onTradeCalendar}
         />
       )}
 

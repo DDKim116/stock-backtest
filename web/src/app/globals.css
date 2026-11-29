@@ -186,6 +186,9 @@ body {
   color: var(--foreground);
   font-family: var(--font-sans);
   -webkit-tap-highlight-color: transparent;
+  /* 한글은 단어(띄어쓰기) 단위로만 줄바꿈 — "50,640,000원"·"키움 3" 이 쪼개지지 않게. 한 단어가 칸보다 길 때만 그 안에서 끊음 */
+  word-break: keep-all;
+  overflow-wrap: break-word;
 }
 
 input,

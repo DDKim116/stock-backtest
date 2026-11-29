@@ -9,7 +9,11 @@ import {
   LineSeries,
   LineStyle,
   type IChartApi,
+  type ISeriesApi,
+  type ISeriesMarkersPluginApi,
+  type ISeriesPrimitive,
   type LogicalRange,
+  type SeriesAttachedParameter,
   type SeriesMarker,
   type Time,
 } from "lightweight-charts";
@@ -83,6 +87,7 @@ function todayKST(): string {
 }
 const SCOPES = [1, 5, 15, 30];
 interface LiveQuote {
+  date?: string | null; // 키움 체결 날짜 (YYYYMMDD)
   price: number;
   open: number | null;
   high: number | null;
@@ -90,6 +95,81 @@ interface LiveQuote {
   volume: number | null;
   value: number | null;
   mktcap: number | null;
+}
+
+// 오늘이 장이 서는 날인지 (주말·KRX 휴장일 제외). 휴장일 목록은 서버(KRX_HOLIDAYS)에서 한 번만 받아 둔다
+let holidays: Promise<Set<string>> | null = null;
+function krxHolidays(): Promise<Set<string>> {
+  holidays ??= api<{ holidays?: string[] }>("/api/auto/daily")
+    .then((r) => new Set(r.holidays ?? []))
+    .catch(() => new Set<string>());
+  return holidays;
+}
+function kstClock(): { date: string; hm: string; wd: number } {
+  const p = Object.fromEntries(
+    new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Seoul", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", weekday: "short", hour12: false })
+      .formatToParts(new Date())
+      .map((x) => [x.type, x.value]),
+  );
+  const wd = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].indexOf(p.weekday);
+  return { date: `${p.year}-${p.month}-${p.day}`, hm: `${p.hour === "24" ? "00" : p.hour}:${p.minute}`, wd };
+}
+
+// 누른 봉 주변을 은은하게 밝히는 표시 (봉 뒤에 그려서 꼬리·몸통을 가리지 않음)
+type BitmapTarget = {
+  useBitmapCoordinateSpace: (cb: (s: { context: CanvasRenderingContext2D; horizontalPixelRatio: number; verticalPixelRatio: number }) => void) => void;
+};
+class PinGlow implements ISeriesPrimitive<Time> {
+  private chart: IChartApi | null = null;
+  private series: ISeriesApi<"Candlestick"> | null = null;
+  private request: (() => void) | null = null;
+  private bar: { time: Time; high: number; low: number } | null = null;
+  private color = "";
+  attached(p: SeriesAttachedParameter<Time>) {
+    this.chart = p.chart as IChartApi;
+    this.series = p.series as ISeriesApi<"Candlestick">;
+    this.request = p.requestUpdate;
+  }
+  detached() {
+    this.chart = this.series = this.request = null;
+  }
+  set(bar: { time: Time; high: number; low: number } | null, color: string) {
+    this.bar = bar;
+    this.color = color;
+    this.request?.();
+  }
+  paneViews() {
+    return [
+      {
+        zOrder: () => "bottom" as const,
+        renderer: () => ({
+          draw: () => {},
+          drawBackground: (target: BitmapTarget) => {
+            const { chart, series, bar } = this;
+            if (!chart || !series || !bar) return;
+            const x = chart.timeScale().timeToCoordinate(bar.time);
+            const yh = series.priceToCoordinate(bar.high);
+            const yl = series.priceToCoordinate(bar.low);
+            if (x == null || yh == null || yl == null) return;
+            const half = Math.max(5, chart.timeScale().options().barSpacing * 0.85);
+            target.useBitmapCoordinateSpace(({ context: c, horizontalPixelRatio: hr, verticalPixelRatio: vr }) => {
+              c.save();
+              c.fillStyle = this.color;
+              c.shadowColor = this.color;
+              c.shadowBlur = 14 * hr;
+              c.globalAlpha = 0.32;
+              const top = (yh - 10) * vr;
+              const h = (yl - yh + 20) * vr;
+              c.beginPath();
+              c.roundRect((x - half) * hr, top, half * 2 * hr, h, 6 * hr);
+              c.fill();
+              c.restore();
+            });
+          },
+        }),
+      },
+    ];
+  }
 }
 
 function shiftDate(d: string, days: number): string {
@@ -187,6 +267,13 @@ export default function TradeChart({
   const showBB = isDay && ind.bb;
   const showRSI = isDay && ind.rsi;
   const chartRef = useRef<IChartApi | null>(null);
+  const pinRef = useRef<{
+    candles: ISeriesApi<"Candlestick">;
+    markers: ISeriesMarkersPluginApi<Time>;
+    base: SeriesMarker<Time>[];
+    glow: PinGlow;
+    marked: Bar | null; // 지금 색을 바꿔 둔 봉
+  } | null>(null);
   // 사용자가 끌거나 확대한 보기. 실시간 봉 갱신으로 차트를 다시 그려도 그대로 둔다 (종목·봉 단위·기간이 바뀌면 처음 보기로)
   const viewKey = `${trade.code}|${mode}|${span}`;
   const keepView = useRef<{ key: string; range: LogicalRange } | null>(null);
@@ -211,16 +298,22 @@ export default function TradeChart({
       .catch((e) => setErr((e as Error).message));
   }, [trade, dataset]);
 
-  // 오늘 봉: 일봉 데이터에 오늘이 아직 없으면 키움 현재가로 붙이고 20초마다 갱신 (국내만)
+  // 오늘 봉: 일봉 데이터에 오늘이 아직 없으면 키움 현재가로 붙이고 20초마다 갱신 (국내만).
+  // 봉 날짜는 키움이 준 체결 날짜(date)로 정하고, 그날이 마지막 일봉보다 뒤일 때만 붙인다.
+  // 주말·휴장일에는 묻지 않는다 (예전엔 금요일 시세가 일요일 날짜로 한 봉 더 붙었음)
   useEffect(() => {
     if (dataset !== "kr" || !lastDay || lastDay >= todayKST()) return;
     let stop = false;
+    let t: ReturnType<typeof setInterval> | undefined;
     const pull = () =>
       api<Record<string, LiveQuote>>(`/api/live/quote?codes=${trade.code}`)
         .then((r) => {
           const q = r[trade.code];
           if (stop || !q || !q.open) return;
-          setLive({ t: todayKST(), o: q.open, h: q.high ?? q.price, l: q.low ?? q.price, c: q.price, v: q.volume ?? 0, a: q.value, m: q.mktcap });
+          const now = kstClock();
+          const d = q.date && /^\d{8}$/.test(q.date) ? `${q.date.slice(0, 4)}-${q.date.slice(4, 6)}-${q.date.slice(6, 8)}` : now.hm >= "09:00" ? now.date : null;
+          if (!d || d <= lastDay) return;
+          setLive({ t: d, o: q.open, h: q.high ?? q.price, l: q.low ?? q.price, c: q.price, v: q.volume ?? 0, a: q.value, m: q.mktcap });
           setLiveAt(new Date().toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", second: "2-digit" }));
           setLiveErr(null);
         })
@@ -228,11 +321,15 @@ export default function TradeChart({
           if (!stop) setLiveErr((e as Error).message);
           stop = true; // 키가 없거나 오류면 더 묻지 않는다
         });
-    pull();
-    const t = setInterval(() => !stop && pull(), 20_000);
+    krxHolidays().then((hol) => {
+      const now = kstClock();
+      if (stop || now.wd === 0 || now.wd === 6 || hol.has(now.date)) return; // 장이 안 서는 날
+      pull();
+      t = setInterval(() => !stop && pull(), 20_000);
+    });
     return () => {
       stop = true;
-      clearInterval(t);
+      if (t) clearInterval(t);
     };
   }, [dataset, lastDay, trade.code]);
 
@@ -376,7 +473,10 @@ export default function TradeChart({
           : { time: f.date as Time, position: "aboveBar", shape: "square", color: acc, text: "내 매도" },
       );
     markers.sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : 0));
-    createSeriesMarkers(candles, markers);
+    // 누른 봉 표시용: 시리즈·마커·글로우를 기억해 두고, 누를 때는 그 봉만 바꾼다 (차트를 새로 만들지 않음)
+    const glow = new PinGlow();
+    candles.attachPrimitive(glow);
+    pinRef.current = { candles, markers: createSeriesMarkers(candles, markers), base: markers, glow, marked: null };
 
     if (!strategy) {
       // 내 매매만 볼 때는 전략 가격선을 그리지 않는다
@@ -439,10 +539,50 @@ export default function TradeChart({
       el.removeEventListener("pointerdown", mark);
       el.removeEventListener("wheel", mark);
       chartRef.current = null;
+      pinRef.current = null;
       chart.remove();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- periods·maPaint 는 spec 에서 나옴
   }, [bars, trade, spec, currency, ind, mine, strategy, ixName, isDay]);
+
+  // 누른 봉 표시: 테두리·꼬리를 포인트 색으로, 봉 뒤에 은은한 빛, 저가 밑 ▲ (밑에 매수 표시가 있으면 위에 ▼).
+  // 몸통 색(상승·하락)은 그대로. 다른 봉을 누르면 옮겨 가고, 카드를 닫거나 봉 단위·종목이 바뀌면 사라진다
+  useEffect(() => {
+    const pr = pinRef.current;
+    if (!pr || !bars) return;
+    const acc = cssVar("--accent");
+    if (pr.marked) {
+      const m = pr.marked;
+      try {
+        pr.candles.update({ time: toTime(m.t), open: m.o, high: m.h, low: m.l, close: m.c }, true);
+      } catch {}
+      pr.marked = null;
+    }
+    const b = pinned ? bars.find((x) => x.t === pinned.t) : undefined;
+    if (!b) {
+      pr.glow.set(null, acc);
+      pr.markers.setMarkers(pr.base);
+      return;
+    }
+    const time = toTime(b.t);
+    try {
+      pr.candles.update({ time, open: b.o, high: b.h, low: b.l, close: b.c, borderColor: acc, wickColor: acc }, true);
+      pr.marked = b;
+    } catch {}
+    pr.glow.set({ time, high: b.h, low: b.l }, cssVar("--accent-fill") || acc); // 빛은 꿀색 면 색 (라이트의 --accent 는 진한 갈색이라 빛이 묻힘)
+    const below = pr.base.some((m) => m.time === time && m.position === "belowBar");
+    const mk: SeriesMarker<Time> = below
+      ? { time, position: "aboveBar", shape: "arrowDown", color: acc, text: "" }
+      : { time, position: "belowBar", shape: "arrowUp", color: acc, text: "" };
+    pr.markers.setMarkers([...pr.base, mk].sort((a, c) => (a.time < c.time ? -1 : a.time > c.time ? 1 : 0)));
+    // 차트를 다시 만든 뒤(실시간 봉 갱신 등)에도 다시 칠하도록 차트 효과와 같은 값에 묶는다
+  }, [pinned, bars, trade, spec, currency, ind, mine, strategy, ixName, isDay]);
+  // 종목이 바뀌면 누른 봉을 지운다 (봉 단위 버튼은 누를 때 이미 지움)
+  const [pinCode, setPinCode] = useState(trade.code);
+  if (pinCode !== trade.code) {
+    setPinCode(trade.code);
+    setPinned(null);
+  }
 
   // 보이는 기간: 매수·매도 지점이 오른쪽에 오도록 앞쪽을 span 만큼 보여 준다
   useEffect(() => {
@@ -751,7 +891,7 @@ export default function TradeChart({
         <div ref={box} className="absolute inset-0" />
         {pinned && pinCard && (
           <div
-            className={`tabular absolute top-2 z-10 w-44 rounded-lg border border-border bg-card/95 p-2 text-xs shadow-lg ${pinLeft ? "left-2" : "right-16"}`}
+            className={`tabular absolute top-2 z-10 w-44 rounded-lg border border-border bg-card/95 p-2 text-xs shadow-lg ${pinLeft ? "left-2" : "right-2 fold:right-16"}`}
           >
             <div className="mb-1 flex items-center justify-between">
               <span className="font-semibold">{pinned.t}</span>
