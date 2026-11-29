@@ -141,6 +141,8 @@ export default function Today({
   const [global, setGlobal] = useState<GlobalQ | null>(null);
   // 누른 계좌 카드 (실전/모의) → 보유 목록을 그 계좌 것만. 다시 누르면 전체. 이 기기에 기억
   const [selAcct, setSelAcct] = useState<"real" | "mock" | null>(null);
+  const selGlow = selAcct ? GLOW : "";
+  const selStyle = selAcct ? glowVars(acctColor(selAcct)) : undefined;
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- 기억한 선택은 화면이 붙은 뒤에 읽는다 (정적 HTML 과 어긋나지 않게)
     setSelAcct(readLS("sbt-home-acct", ["real", "mock"]) as "real" | "mock" | null);
@@ -332,18 +334,20 @@ export default function Today({
 
           {/* 실전 주문이 시작되고 실전 일별 기록이 생기면, 따로 그래프를 두지 않고 이 손익 그래프에 실전 선을 겹친다 */}
           {auto && (
+            <div className={`rounded-xl ${selGlow}`} style={selStyle}>
             <PnlChart
               assets={acct?.balance.assets ?? null}
               unrealized={acct?.balance.pnl ?? null}
               colorOf={(sid) => auto.strategies.find((x) => x.id === sid)?.color ?? "var(--faint)"}
               onCalendar={onTradeCalendar}
             />
+            </div>
           )}
         </div>
 
         <div className="min-w-0 space-y-3">
           {/* 보유: 모의 + 실전 (계좌 카드를 누르면 그 계좌 것만) */}
-          <section className="rounded-2xl border border-border bg-card px-4 py-3" aria-label="보유 종목">
+          <section className={`rounded-2xl border border-border bg-card px-4 py-3 ${selGlow}`} style={selStyle} aria-label="보유 종목">
             <div className="flex items-baseline justify-between gap-2">
               <h3 className="font-bold">보유</h3>
               {selAcct ? (
@@ -467,7 +471,7 @@ export default function Today({
                 )}
               </div>
               {closed.length > 0 && (
-                <div className="divide-y divide-border rounded-2xl border border-border bg-card">
+                <div className={`divide-y divide-border rounded-2xl border border-border bg-card ${selGlow}`} style={selStyle}>
                   {closed.map((p) => (
                     <button key={p.id} type="button" onClick={() => open(p)} className="flex w-full justify-between gap-2 px-4 py-2.5 text-left text-sm">
                       <span className="flex min-w-0 items-center gap-1.5 truncate">
@@ -539,7 +543,7 @@ function AccountCard({
   selected: boolean;
   onPick: () => void;
 }) {
-  const ring = kind === "real" ? "var(--accent-fill)" : "var(--on-lav)";
+  const ring = acctColor(kind);
   return (
     <button
       type="button"
@@ -550,7 +554,7 @@ function AccountCard({
         kind === "real" ? "border-[1.5px] border-accent-fill/60" : "border-border"
       } ${selected ? "!border-[var(--r)] ring-[1.5px] ring-[var(--r)] motion-safe:shadow-[0_0_16px_1px_var(--g)]" : ""}`}
       // 고른 카드: 계좌 색 테두리 + (움직임 줄이기 설정이 아니면) 은은한 빛
-      style={{ ["--r" as string]: ring, ["--g" as string]: `color-mix(in srgb, ${ring} 55%, transparent)` }}
+      style={glowVars(ring)}
     >
       <span className="flex items-center justify-between gap-2">
         <AcctTag kind={kind} />
@@ -712,3 +716,12 @@ function StopTarget({ p, price }: { p: Pos; price: number | null }) {
     </span>
   );
 }
+
+// 고른 계좌 색 (실전 꿀색 · 모의 라벤더) — 계좌 카드와, 고른 동안 보유·손익 그래프·최근 청산 테두리에 같이 쓴다
+function acctColor(kind: "real" | "mock"): string {
+  return kind === "real" ? "var(--accent-fill)" : "var(--on-lav)";
+}
+function glowVars(ring: string): React.CSSProperties {
+  return { ["--r" as string]: ring, ["--g" as string]: `color-mix(in srgb, ${ring} 55%, transparent)` };
+}
+const GLOW = "ring-[1.5px] ring-[var(--r)] motion-safe:shadow-[0_0_16px_1px_var(--g)] motion-safe:transition-shadow motion-safe:duration-200";
