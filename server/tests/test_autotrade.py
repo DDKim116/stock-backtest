@@ -2017,3 +2017,37 @@ def test_daily_calendar_buys_and_holidays(env):
     assert {b["id"] for b in d["buys"]} == {open_id, closed_id} and all(b["strategy_id"] == sid for b in d["buys"])
     # 휴장일 (주말 제외)
     assert "2026-12-25" in d["holidays"] and d["holidays"] == sorted(d["holidays"])
+
+
+def test_extended_hours_target_touch_logged_without_orders(env):
+    a, kw, runner, sent = env
+    _pos(a, "019570", "GMI벤처", "2026-11-27", qty=2299, price=2134)  # 목표 2,347
+    _pos(a, "000001", "조용한종목", "2026-11-27", qty=10, price=10_000)
+    q = {"019570": {"price": 2160, "high": 2200}, "000001": {"price": 10_100, "high": 10_300}}
+    kw.quotes_full = lambda mode, codes: {c: q[c] for c in codes if c in q}
+    n_orders = len(kw.orders)
+    a._ext_hours(T(27, 15, 31), "2026-11-27", "mock", "base")  # 정규장 고가: 둘 다 목표 아래
+    q["019570"] = {"price": 2300, "high": 2710}  # 애프터장에서 +27%
+    q["000001"] = {"price": 10_100, "high": 10_300}
+    a._ext_hours(T(27, 20, 1), "2026-11-27", "mock", "after")
+    logs = [x for x in _logs(a) if "목표가 도달" in x]
+    assert len(logs) == 1 and "GMI벤처" in logs[0] and "애프터장" in logs[0]
+    missed = a._state()["ah_missed"]
+    assert missed[-1]["code"] == "019570" and missed[-1]["reg_high"] == 2200 and missed[-1]["high"] == 2710
+    assert len(kw.orders) == n_orders  # 주문은 하나도 내지 않음
+    # 정규장에서 이미 목표가에 닿았던 종목은 '놓침'으로 치지 않는다
+    q["019570"] = {"price": 2400, "high": 2400}
+    a._ext_hours(T(30, 15, 31), "2026-11-30", "mock", "base")
+    q["019570"] = {"price": 2400, "high": 2600}
+    a._ext_hours(T(30, 20, 1), "2026-11-30", "mock", "after")
+    assert len([x for x in _logs(a) if "목표가 도달" in x]) == 1
+
+
+def test_extended_hours_ignores_stale_quote_and_old_baseline(env):
+    a, kw, runner, sent = env
+    _pos(a, "019570", "GMI벤처", "2026-11-27", qty=10, price=2134)
+    q = {"019570": {"price": 2160, "high": 2710, "date": "20261127"}}  # 월요일 08:51 인데 금요일 시세
+    kw.quotes_full = lambda mode, codes: {c: q[c] for c in codes if c in q}
+    a._ext_hours(T(30, 8, 51), "2026-11-30", "mock", "pre")
+    a._ext_hours(T(30, 20, 1), "2026-11-30", "mock", "after")  # 오늘 정규장 고가 기록이 없음 → 기록 안 함
+    assert not [x for x in _logs(a) if "목표가 도달" in x]

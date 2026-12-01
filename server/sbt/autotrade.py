@@ -69,6 +69,7 @@ EXPIRE_AT_REAL = dt.time(15, 20, 30)  # 실제 계좌: 마감 동시호가에서
 REAL_FEE, REAL_TAX = 0.00015, 0.002  # 실제 계좌 수수료(사고팔 때) · 거래세(팔 때)
 EXPIRE_UNTIL = dt.time(15, 29)
 CLOSE_AT = dt.time(15, 31)
+AFTER_END = dt.time(20, 1)  # NXT 애프터마켓(~20:00)이 끝난 뒤 '놓친 목표가' 기록
 FINISH_GIVE_UP = dt.time(23, 0)  # 마감 체결 조회가 계속 안 되면 이때부터는 체결 확인 없이 마무리
 UNSURE_CHECK = 600  # 초: 결과 모르는 매도가 이만큼 체결도 잔고 변화도 없으면 '확인 필요'
 SETTLE_WAIT = 90  # 초: 체결로 보이는데 잔고가 덜 줄었을 때 이만큼 기다린 뒤에야 '확인 필요' (잔고 반영 지연)
@@ -2051,6 +2052,47 @@ class Auto:
             yield d
 
     # ------------------------------------------------------------ 주기 실행
+    def _ext_hours(self, now: dt.datetime, tstr: str, mode: str, stage: str) -> None:
+        """보유 종목이 정규장 밖(프리 08:00~08:50 · 애프터 15:30~20:00, NXT)에서 목표가에 닿았는지 기록만 한다.
+        pre: 08:51 시세의 고가(= 프리장 고가)가 목표가 이상이면 기록.
+        base: 15:31 고가(정규장 고가)를 적어 둔다. after: 20:01 고가가 정규장 고가보다 높아졌고 목표가 이상이면 기록.
+        (키움 시세 고가에 NXT 거래가 섞여 들어오는 것을 이용 — 주문은 내지 않는다)"""
+        opens = [p for p in self.positions("active") if p["status"] == "open" and p.get("target_price")
+                 and p["entry_date"] <= tstr]
+        if stage == "pre":  # 오늘 살 종목은 아직 없다 — 어제까지 산 것만
+            opens = [p for p in opens if p["entry_date"] < tstr]
+        if not opens:
+            if stage == "base":
+                self._set_state(ah_highs={})
+            return
+        q = self.kw.quotes_full(mode, sorted({p["code"] for p in opens}))
+        ymd = tstr.replace("-", "")
+        # 시세 날짜가 오늘이 아니면(장 전엔 어제 시세일 수 있음) 그 고가는 쓰지 않는다 (날짜 칸이 없으면 그대로 씀)
+        highs = {p["code"]: (q.get(p["code"]) or {}).get("high") for p in opens
+                 if str((q.get(p["code"]) or {}).get("date") or ymd)[:8] == ymd}
+        if stage == "base":
+            self._set_state(ah_highs={c: h for c, h in highs.items() if h}, ah_highs_date=tstr)
+            return
+        st = self._state()
+        base = (st.get("ah_highs") or {}) if stage == "after" and st.get("ah_highs_date") == tstr else {}
+        hits = []
+        for p in opens:
+            h = highs.get(p["code"])
+            if not h or h < p["target_price"]:
+                continue
+            if stage == "after":
+                b = base.get(p["code"])
+                if b is None or b >= p["target_price"] or h <= b:  # 정규장에서 이미 닿았거나(팔렸어야 함) 애프터에 더 안 오름
+                    continue
+            hits.append({"date": tstr, "stage": stage, "id": p["id"], "code": p["code"], "name": p["name"],
+                         "target": p["target_price"], "high": h, "reg_high": base.get(p["code"]),
+                         "entry": p["entry_price"]})
+            where = "프리장" if stage == "pre" else "애프터장"
+            self.log(now, f"{where} 목표가 도달(기록만) {p['name']} 고가 {h:,.0f} ≥ 목표 {p['target_price']:,} "
+                          f"(매수가 대비 {(h / p['entry_price'] - 1) * 100:+.1f}%) · NXT 주문은 아직 안 함")
+        if hits:
+            self._set_state(ah_missed=((self._state().get("ah_missed") or []) + hits)[-200:])
+
     def tick(self, now: dt.datetime) -> None:
         with self.lock:
             self._tick(now)
@@ -2135,6 +2177,17 @@ class Auto:
             if step("마무리", lambda: self._finish_day(now, tstr)):
                 self._set_state(close_done=tstr)
                 step("계좌 금액 기록", lambda: self._snap_equity(now, tstr, mode))
+        # 7) 프리·애프터장(NXT) '놓친 목표가' 기록 — 주문 없이 기록만 (모의투자는 NXT 주문이 안 됨)
+        if hasattr(self.kw, "quotes_full"):
+            if dt.time(8, 51) <= t < OPEN and st.get("ah_pre") != tstr:
+                if step("프리장 기록", lambda: self._ext_hours(now, tstr, mode, "pre")):
+                    self._set_state(ah_pre=tstr)
+            if CLOSE_AT <= t < dt.time(15, 45) and st.get("ah_base") != tstr:
+                if step("정규장 고가 기록", lambda: self._ext_hours(now, tstr, mode, "base")):
+                    self._set_state(ah_base=tstr)
+            if t >= AFTER_END and st.get("ah_after") != tstr:
+                if step("애프터장 기록", lambda: self._ext_hours(now, tstr, mode, "after")):
+                    self._set_state(ah_after=tstr)
         self._set_state(last_tick=now.isoformat(timespec="seconds"))
 
 
