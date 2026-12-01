@@ -199,7 +199,9 @@ function Single({ r, onBack }: { r: SingleResult; onBack?: () => void }) {
         })}
       </ul>
 
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+      {/* 칸 폭 기준(컨테이너): 결과 칸이 좁으면 2열, 넓으면 3열 */}
+      <div className="@container">
+      <div className="grid grid-cols-2 gap-2 @lg:grid-cols-3">
         <Tile
           help={h.success}
           label={hasTarget ? "성공률 (목표 도달)" : "수익 확률"}
@@ -231,9 +233,10 @@ function Single({ r, onBack }: { r: SingleResult; onBack?: () => void }) {
             .join(" · ")}
         />
       </div>
+      </div>
 
       <div className="rounded-xl border border-border bg-card p-3">
-        <div className="mb-2 flex items-center justify-between">
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
           <div className="flex gap-1 text-sm">
             {(
               [
@@ -272,7 +275,7 @@ function Single({ r, onBack }: { r: SingleResult; onBack?: () => void }) {
             {copied ? "복사됨 ✓" : "결과 요약 복사"}
           </button>
         </div>
-        <div className="mb-2 flex gap-1 overflow-x-auto text-xs">
+        <div className="mb-2 flex flex-wrap gap-1 text-xs">
           {OUTCOME_FILTERS.filter(
             (f) => (f !== "추적손절" && f !== "조건청산") || r.trades.some((t) => t.outcome === f),
           ).map((f) => (
@@ -339,7 +342,31 @@ function Sweep({ r, onPick }: { r: SweepResult; onPick: (s: Spec) => void }) {
   return (
     <div className="space-y-3">
       <p className="text-sm text-muted">행을 누르면 그 조건의 상세 결과와 사례 차트를 볼 수 있습니다.</p>
-      <div className="overflow-x-auto rounded-xl border border-border bg-card">
+      {/* 칸이 넓으면(32rem~) 표, 좁으면 조합마다 카드 — 가로 스크롤 없이 */}
+      <div className="@container">
+      <ul className="space-y-1.5 @lg:hidden">
+        {r.variants.map((v, i) => {
+          const edge =
+            v.summary.success_rate !== null && v.baseline.success_rate !== null ? v.summary.success_rate - v.baseline.success_rate : null;
+          return (
+            <li key={i}>
+              <button type="button" onClick={() => onPick(v.spec)} className="tabular w-full rounded-xl border border-border bg-card px-3 py-2 text-left">
+                <span className="block text-sm font-semibold">
+                  {keys.map((k) => `${label(k)} ${v.params[k]}`).join(" · ")}
+                  {edge !== null && edge === best && r.variants.length > 1 ? " ★" : ""}
+                </span>
+                <span className="mt-0.5 flex flex-wrap gap-x-3 text-xs text-muted">
+                  <span className="whitespace-nowrap">건수 {num(v.summary.n_complete)}</span>
+                  <span className="whitespace-nowrap">성공률 {pct(v.summary.success_rate)}</span>
+                  <span className="whitespace-nowrap">기준 차이 {edge === null ? "–" : `${edge > 0 ? "+" : ""}${edge.toFixed(1)}%p`}</span>
+                  <span className={`whitespace-nowrap ${retClass(v.summary.avg_ret)}`}>평균 {pct(v.summary.avg_ret, 2, true)}</span>
+                </span>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+      <div className="hidden rounded-xl border border-border bg-card @lg:block">
         <table className="tabular w-full text-[13px]">
           <thead>
             <tr className="text-left text-xs text-muted">
@@ -379,6 +406,7 @@ function Sweep({ r, onPick }: { r: SweepResult; onPick: (s: Spec) => void }) {
             })}
           </tbody>
         </table>
+      </div>
       </div>
       <Swap label="비교표" short={<p className="text-xs text-faint">★ 기준 대비 우위가 가장 큰 조합 · 계산 {r.elapsed}초</p>}>
         <p className="text-xs text-faint">

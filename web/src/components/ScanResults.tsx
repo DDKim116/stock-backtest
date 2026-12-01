@@ -92,7 +92,7 @@ export default function ScanResults({
         </Swap>
       </div>
 
-      <div className="flex gap-1 overflow-x-auto text-xs">
+      <div className="flex flex-wrap gap-1 text-xs">
         {FILTERS.map((f) => (
           <button
             key={f.key}

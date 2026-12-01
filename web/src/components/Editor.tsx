@@ -560,7 +560,7 @@ export default function Editor({
       )}
 
       {(mode === "build" || mode === "text") && (
-        <div className="sticky bottom-[68px] z-10 flex gap-2 bg-background/90 py-2 backdrop-blur">
+        <div className="sticky bottom-[68px] z-10 flex gap-2 bg-background/90 py-2 backdrop-blur fold:bottom-0">
           <button
             type="button"
             onClick={run}

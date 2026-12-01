@@ -381,6 +381,10 @@ export default function App() {
               )}
             </p>
           )}
+          {/* 폴드(37.5rem~): 왼쪽 조건 · 오른쪽 결과 (64rem~ 결과 칸을 조금 넓게) · 좁은 화면은 위아래 */}
+          <div className="fold:grid fold:grid-cols-2 fold:items-start fold:gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)]">
+          {/* 넓은 화면: 결과가 길어도 조건과 '검증 실행' 막대가 늘 보이게 왼쪽 칸을 붙여 두고 그 안에서 스크롤 */}
+          <div className="min-w-0 fold:sticky fold:top-4 fold:max-h-[calc(100dvh-2rem)] fold:overflow-y-auto fold:pr-1">
           <Editor
             spec={spec}
             setSpec={setSpec}
@@ -411,8 +415,15 @@ export default function App() {
               </button>
             </div>
           )}
+          </div>
+          <div className="min-w-0">
+          {!scan && !result && (
+            <div className="hidden rounded-xl border border-dashed border-border p-4 text-sm text-muted fold:block">
+              조건을 고르고 &apos;검증 실행&apos;을 누르면 결과가 여기에 나와요 · &apos;오늘 신호&apos;는 마지막 거래일에 조건에 맞는 종목
+            </div>
+          )}
           {scan && (
-            <section id="scan" className="mt-6 scroll-mt-4">
+            <section id="scan" className="mt-6 scroll-mt-4 fold:mt-0">
               <h2 className="mb-3 flex flex-wrap items-baseline gap-x-2 text-lg font-bold">
                 오늘 신호
                 <StrategyTag name={scan.spec.name} />
@@ -443,7 +454,7 @@ export default function App() {
             </section>
           )}
           {result && (
-            <section id="results" className="mt-6 scroll-mt-4">
+            <section id="results" className="mt-6 scroll-mt-4 fold:mt-0">
               <h2 className="mb-3 flex flex-wrap items-baseline gap-x-2 text-lg font-bold">
                 {result.kind === "sweep" ? "비교 결과" : "검증 결과"}
                 <StrategyTag name={result.kind === "sweep" ? result.variants[0]?.spec.name : result.spec.name} />
@@ -467,6 +478,8 @@ export default function App() {
               />
             </section>
           )}
+          </div>
+          </div>
         </>
       )}
 
