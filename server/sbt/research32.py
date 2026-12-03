@@ -76,12 +76,16 @@ def v2b_etf(g: Leg, days: pd.DatetimeIndex, idx_ret: np.ndarray, on: np.ndarray 
             held.add(g.code[k])
             open_.append([g.exit[k] if g.done[k] else pd.NaT, amt, float(g.ret[k]), g.code[k]])
         if on is not None:
-            if on[i] and cash > 1:
-                etf += cash * (1 - cost)
-                cash = 0.0
-            elif not on[i] and etf > 0:
-                cash += etf * (1 - cost)
-                etf = 0.0
+            frac = float(on[i])  # True/False 또는 0~1 (일부만 ETF)
+            want = frac * (cash + etf)
+            if want > etf + 1 and cash > 1:
+                buy = min(want - etf, cash)
+                etf += buy * (1 - cost)
+                cash -= buy
+            elif want < etf - 1:
+                sell = etf - want
+                etf -= sell
+                cash += sell * (1 - cost)
         end = cash + etf + sum(x[1] for x in open_)
         out[i] = end / start - 1 if start > 0 else 0.0
         in_etf[i] = etf / end if end > 0 else 0.0
@@ -277,6 +281,180 @@ def run_ma(dataset: str = "kr", log=print) -> Path:
     out = config.DATA_DIR / "research"
     out.mkdir(parents=True, exist_ok=True)
     path = out / f"idle-ma-{dt.datetime.now().strftime('%Y%m%d-%H%M')}.txt"
+    path.write_text(report)
+    log("")
+    log(report)
+    return path
+
+
+# ------------------------------------------------------------ 3. 이익 지키기 · 코스피200 신호 (idle-exit)
+def _k200_proxy(panel: Panel) -> pd.Series:
+    """코스피200 대용: 매달 말 코스피 시총 상위 200 을 다음 달에 시총 가중 (전날 시총 비중)."""
+    df = kospi_frame(panel, ("KOSPI",))
+    d = df.dropna(subset=["ret", "cap"]).copy()
+    last = d.groupby("ym")["date"].transform("max")
+    me = d[d["date"] == last]
+    top = {m: set(g.nlargest(200, "cap")["code"]) for m, g in me.groupby("ym")}
+    months = sorted(top)
+    nxt = {m: top[p] for p, m in zip(months, months[1:])}
+    d["pick"] = [c in nxt.get(m, ()) for c, m in zip(d["code"], d["ym"])]
+    d = d[d["pick"]].sort_values(["code", "date"])
+    d["w"] = d.groupby("code")["cap"].shift(1)
+    d = d.dropna(subset=["w"])
+    r = (d["w"] * d["ret"]).groupby(d["date"]).sum() / d["w"].groupby(d["date"]).sum()
+    return (1 + r.sort_index()).cumprod() * 100
+
+
+def _state(k: pd.Series, rule: str, x: float = 0.0) -> np.ndarray:
+    """그날(어제 종가 기준) ETF 비중 0~1. rule: ma100 / ma100_40 / trail / half."""
+    kv = k.to_numpy()
+    m100 = k.rolling(100).mean().to_numpy()
+    m40 = k.rolling(40).mean().to_numpy()
+    hi20 = k.rolling(20).max().to_numpy()
+    n = len(kv)
+    out = np.zeros(n)
+    w, peak, entry, cooled = 0.0, 0.0, 0.0, False
+    for i in range(1, n):
+        c, j = kv[i - 1], i - 1
+        if np.isnan(m100[j]):
+            out[i] = 0.0
+            continue
+        above = c > m100[j]
+        if rule == "ma100":
+            w = 1.0 if above else 0.0
+        elif rule == "ma100_40":  # 100일선 위로 오면 사고, 40일선 아래로 내려가면 판다
+            if w == 0 and above and c > m40[j]:
+                w = 1.0
+            elif w > 0 and c < m40[j]:
+                w = 0.0
+        elif rule == "trail":  # 산 뒤 가장 높았던 종가보다 x 빠지면 판다 · 다시 사는 건 100일선 위 + 20일 신고가
+            if w > 0:
+                peak = max(peak, c)
+                if not above or c <= peak * (1 - x):
+                    w, cooled = 0.0, above
+            else:
+                if above and (not cooled or c >= hi20[j]):
+                    w, peak, cooled = 1.0, c, False
+                elif not above:
+                    cooled = False
+        elif rule == "half":  # 산 값보다 x 오르면 절반 팔고, 100일선 아래면 전부
+            if not above:
+                w = 0.0
+            elif w == 0:
+                w, entry = 1.0, c
+            elif w == 1.0 and c >= entry * (1 + x):
+                w = 0.5
+        out[i] = w
+    return out
+
+
+def _episodes(w: np.ndarray, ret: np.ndarray, cost: float) -> dict:
+    """ETF 를 들고 있던 한 번(비중>0 이 이어진 구간)씩의 수익 (지수 기준, 사고팔 때 비용 포함)."""
+    eps, cur, days, prev = [], None, 0, 0.0
+    for i in range(len(w)):
+        if w[i] > 0:
+            if cur is None:
+                cur, days = 1.0 - cost * w[i], 0
+            elif w[i] != prev:
+                cur *= 1 - cost * abs(w[i] - prev)
+            cur *= 1 + w[i] * ret[i]
+            days += 1
+        elif cur is not None:
+            eps.append(((cur * (1 - cost * prev)) - 1) * 100)
+            cur = None
+        prev = w[i]
+    if cur is not None:
+        eps.append((cur - 1) * 100)
+    e = np.array(eps) if eps else np.zeros(0)
+    win = e[e > 0]
+    loss = e[e <= 0]
+    return {"n": len(e), "win": len(win) / len(e) * 100 if len(e) else 0, "avg_w": win.mean() if len(win) else 0,
+            "avg_l": loss.mean() if len(loss) else 0, "best": e.max() if len(e) else 0, "worst": e.min() if len(e) else 0}
+
+
+def run_exit(dataset: str = "kr", log=print) -> Path:
+    t0 = time.time()
+    log("데이터 읽는 중…")
+    panel = Panel.load(config.dataset_dir(dataset) / "prices.parquet")
+    if not indices_attach(panel, dataset):
+        raise SystemExit("지수 데이터가 없습니다. 먼저 index-update 를 실행하세요.")
+    breadth.attach(panel)
+    runner = Runner(panel, {"name": dataset, "markets": ["KOSPI", "KOSDAQ"], "currency": "KRW"})
+    log("v2b 거래 계산 중…")
+    g = Leg("v2b", runner, _family_spec(V2B, ["코스피", "코스닥"]), 0, DAILY)
+    days = pd.DatetimeIndex(np.unique(panel.dates))
+    days = days[days >= max(pd.Timestamp("2011-01-01"), pd.Timestamp(g.fill.min()))]
+    s = index_load("KOSPI")
+    kospi = s.reindex(s.index.union(days)).ffill().reindex(days)
+    log("코스피200 받는 중…")
+    src = "야후 ^KS200"
+    try:
+        from .data.indices import yahoo_close
+        k2 = yahoo_close("^KS200", start="2010-01-01")
+        k2.index = pd.to_datetime(k2.index).tz_localize(None).normalize()
+        if len(k2) < 1000 or k2.index[0] > days[0] + pd.Timedelta(days=200):
+            raise ValueError("기간이 짧음")
+    except Exception as e:  # noqa: BLE001 — 안 되면 우리 데이터로 만든 대용
+        log(f"야후 실패({e}) → 시총 상위 200 대용")
+        src = "시총 상위 200 대용(우리 데이터)"
+        k2 = _k200_proxy(panel)
+    k200 = k2.reindex(k2.index.union(days)).ffill().reindex(days)
+    yrs = max((days[-1] - days[0]).days / 365.25, 0.5)
+    base, _, n0 = v2b_etf(g, days, np.zeros(len(days)), None)
+
+    def stats(r: pd.Series) -> tuple[float, float]:
+        eq = (1 + r).cumprod()
+        return (eq.iloc[-1] ** (1 / yrs) - 1) * 100, float((eq / eq.cummax() - 1).min() * 100)
+
+    def seg(r: pd.Series, a: str, b: str) -> str:
+        x = r[(r.index >= a) & (r.index <= b)]
+        return f"{((1 + x).prod() - 1) * 100:+.0f}%" if len(x) else "-"
+
+    cb, mb = stats(base)
+    L = [f"노는 돈 ETF · 이익 지키기 · 코스피200 신호 · {dt.date.today()} · 데이터 ~{days[-1].date()} · {days[0].date()}~",
+         f"코스피200 = {src} · 계좌 = v2b 지금 설정 + 노는 돈 ETF · 사고팔 때 0.05%",
+         f"v2b 그대로(현금): 연 {cb:+.1f}% · 최대 낙폭 {mb:.1f}% · 2021.7~2024 {seg(base, '2021-07-01', '2024-12-31')} · 2025~ {seg(base, '2025-01-01', '2100-01-01')}",
+         "", "1. 신호·매매를 어느 지수로 (규칙 = 어제 종가 100일선 위면 보유)",
+         f"  {'':<34} {'연':>7} {'최대 낙폭':>8} {'바꿈/년':>7} {'2021.7~24':>10} {'2025~':>8}  같은 날 신호"]
+    s_k = _state(kospi, "ma100")
+    s_2 = _state(k200, "ma100")
+    agree = float((s_k == s_2).mean() * 100)
+    for label, sig, rr in (("신호 코스피 · 매매 코스피(연구 계산)", s_k, kospi),
+                           ("신호 코스피 · 매매 코스피200(지금 앱)", s_k, k200),
+                           ("신호 코스피200 · 매매 코스피200", s_2, k200)):
+        ret = rr.pct_change().fillna(0.0).to_numpy()
+        r, _, _ = v2b_etf(g, days, ret, sig)
+        c, m = stats(r)
+        flips = float(np.abs(np.diff(sig)).sum()) / yrs
+        L.append(f"  {label:<34} {c:>+6.1f}% {m:>7.1f}% {flips:>7.1f} {seg(r, '2021-07-01', '2024-12-31'):>10} "
+                 f"{seg(r, '2025-01-01', '2100-01-01'):>8}  {agree:.0f}%")
+
+    L += ["", "2. 이익 지키기 (신호·매매 모두 코스피200)",
+          f"  {'':<30} {'연':>7} {'최대 낙폭':>8} {'바꿈/년':>7} {'2021.7~24':>10} {'2025~':>8} │ {'보유 횟수':>7} {'이익 비율':>7} "
+          f"{'평균 이익':>8} {'평균 손해':>8} {'최고':>7} {'최악':>7}"]
+    ret2 = k200.pct_change().fillna(0.0).to_numpy()
+    rules = [("100일선 그대로", "ma100", 0), ("A. 100일선 사고 · 40일선 팔기", "ma100_40", 0),
+             ("B. 추적 손절 −5%", "trail", 0.05), ("B. 추적 손절 −8%", "trail", 0.08), ("B. 추적 손절 −12%", "trail", 0.12),
+             ("C. +10% 오르면 절반 팔기", "half", 0.10), ("C. +5% 오르면 절반 팔기", "half", 0.05)]
+    for label, rule, x in rules:
+        log(label + "…")
+        w = _state(k200, rule, x)
+        r, _, _ = v2b_etf(g, days, ret2, w)
+        c, m = stats(r)
+        flips = float(np.abs(np.diff(w)).sum()) / yrs
+        e = _episodes(w, ret2, ETF_COST)
+        L.append(f"  {label:<30} {c:>+6.1f}% {m:>7.1f}% {flips:>7.1f} {seg(r, '2021-07-01', '2024-12-31'):>10} "
+                 f"{seg(r, '2025-01-01', '2100-01-01'):>8} │ {e['n']:>7} {e['win']:>6.0f}% {e['avg_w']:>+7.1f}% {e['avg_l']:>+7.1f}% "
+                 f"{e['best']:>+6.0f}% {e['worst']:>+6.0f}%")
+    L += ["  보유 횟수 = ETF 를 샀다가 다 팔 때까지를 1번 · 이익 비율·평균 이익/손해·최고·최악은 그 1번의 ETF 수익(지수 기준, 비용 포함)",
+          "  B 는 추적 손절로 판 뒤 '100일선 위 + 20일 신고가'일 때만 다시 삼 · C 는 절반 판 뒤 100일선 아래로 내려가면 나머지도 팜",
+          "", "읽는 법: 1에서 세 줄이 비슷하면 지수·ETF 차이는 무시해도 됨. 2에서 연 수익을 크게 안 깎으면서 최대 낙폭·최악을 줄이는 규칙이 있으면 채택.",
+          "이익 비율이 50% 아래여도 평균 이익이 평균 손해보다 훨씬 크면 정상(추세 전략은 작게 자주 잃고 크게 가끔 범).",
+          f"소요 {round((time.time() - t0) / 60, 1)}분"]
+    report = "\n".join(L)
+    out = config.DATA_DIR / "research"
+    out.mkdir(parents=True, exist_ok=True)
+    path = out / f"idle-exit-{dt.datetime.now().strftime('%Y%m%d-%H%M')}.txt"
     path.write_text(report)
     log("")
     log(report)

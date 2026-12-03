@@ -115,6 +115,8 @@ def main(argv: list[str] | None = None) -> None:
     tt3.add_argument("--dataset", default="kr")
     t30 = sub.add_parser("top30-patterns")
     t30.add_argument("--dataset", default="kr")
+    ie = sub.add_parser("idle-exit")
+    ie.add_argument("--dataset", default="kr")
     im = sub.add_parser("idle-ma")
     im.add_argument("--dataset", default="kr")
     it = sub.add_parser("idle-test")
@@ -287,6 +289,9 @@ def main(argv: list[str] | None = None) -> None:
     elif a.cmd == "top30-patterns":
         from .. import research30
         research30.run(a.dataset)
+    elif a.cmd == "idle-exit":
+        from .. import research32
+        research32.run_exit(a.dataset)
     elif a.cmd == "idle-ma":
         from .. import research32
         research32.run_ma(a.dataset)
