@@ -1857,6 +1857,7 @@ class AutoSettingsIn(BaseModel):
     strategy_id: int | None = None
     per_trade: float | None = None
     daily_max: int | None = None
+    etf: dict | None = None  # 노는 돈 ETF {enabled, code, name, ma, keep_cash_pct, sell_mode}
 
 
 class AutoApproveIn(BaseModel):
@@ -1966,7 +1967,8 @@ class AutoEmergencyIn(BaseModel):
 @app.post("/api/auto/emergency", dependencies=[Depends(auth)])
 def auto_emergency(body: AutoEmergencyIn):
     """비상 정지: 새 매수 끔 · 매수 주문·후보 취소 · (sell_all) 보유 전부 시장가."""
-    r = _auto().emergency(_kst_now().replace(tzinfo=None), body.sell_all)
+    # 전부 팔기면 노는 돈 ETF 도 앱이 산 몫만 같이 판다 (개인 보유분은 그대로)
+    r = _auto().emergency(_kst_now().replace(tzinfo=None), body.sell_all, sell_etf=body.sell_all)
     return {**auto_view(), "result": r}
 
 

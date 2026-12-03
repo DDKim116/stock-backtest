@@ -2,13 +2,14 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { api } from "@/lib/api";
-import { type Account, asTrade, pnlOf, sizeLabel, wonShort, type AutoStrategy, type AutoView, entryLabel, holdingIssues, man, md, type Plan, type Position, won, heldDays } from "@/lib/auto";
+import { type Account, asTrade, pnlOf, sizeLabel, wonShort, type AutoStrategy, type AutoView, entryLabel, etfShown, holdingIssues, man, md, type Plan, type Position, won, heldDays } from "@/lib/auto";
 import { pct, retClass, today } from "@/lib/format";
 import type { Bar, Strategy } from "@/lib/types";
 import { useBackClose } from "@/lib/useBackClose";
 import { type LiveQuote, useLiveQuotes } from "@/lib/useLiveQuotes";
 import { useRoomy, useWide } from "@/lib/useWide";
 import AutoCompare from "./AutoCompare";
+import { EtfCard, etfDiag, EtfSettings } from "./EtfRow";
 import NumInput from "./NumInput";
 import { CalendarDay, CalendarMonth, type CalEntry, EntryFooter, entryTrade, kstToday, useDaily } from "./TradeCalendar";
 import TradeChart from "./TradeChart";
@@ -140,8 +141,9 @@ export default function AutoTrade({
 
   // 보유 종목 현재가 (키움 시세) → 종목별 지금 수익률. 고른 후보 종목도 같이
   const selPlanCode = sel?.kind === "plan" ? v?.plans.find((p) => p.id === sel.id)?.code : undefined;
+  const etfHeld = v?.etf && v.etf.hold.qty > 0 ? v.etf.conf.code : null; // 노는 돈 ETF 지금 가격도 같이
   const quotes = useLiveQuotes(
-    [...(v?.positions ?? []).filter((p) => p.status !== "closed").map((p) => p.code), ...(selPlanCode ? [selPlanCode] : [])],
+    [...(v?.positions ?? []).filter((p) => p.status !== "closed").map((p) => p.code), ...(selPlanCode ? [selPlanCode] : []), ...(etfHeld ? [etfHeld] : [])],
     !!v?.key_saved,
   );
   if (err) return <p className="text-sm text-critical">⚠ 자동 매매: {err}</p>;
@@ -233,6 +235,7 @@ export default function AutoTrade({
               <StatusLine v={v} acct={acct} />
               <Candidates ctx={ctx} sel={wide ? sel : null} onPick={pick} />
               <Holdings ctx={ctx} positions={active} sel={wide ? sel : null} onPick={pick} />
+              {etfShown(v) && <EtfCard e={v.etf!} price={quotes[v.etf!.conf.code]?.price} />}
               {closed.length > 0 && (
                 <section className="space-y-1 rounded-xl border border-border bg-card p-4 text-sm">
                   <div className="font-semibold">전략대로 청산 {v.stats.n}건</div>
@@ -303,6 +306,14 @@ export default function AutoTrade({
                 <button type="button" onClick={() => setAdding(true)} className="min-h-11 w-full rounded-xl border border-dashed border-border py-3 text-sm text-muted">
                   + 전략 추가
                 </button>
+              )}
+              {v.etf && (
+                <EtfSettings
+                  key={JSON.stringify(v.etf.conf)}
+                  e={v.etf}
+                  busy={busy}
+                  onSave={(b) => run(() => api("/api/auto/settings", { method: "PUT", body: b }), "ETF 설정을 저장했습니다")}
+                />
               )}
               <div className="rounded-xl border border-border bg-card p-1.5">
                 <Safety v={v} run={run} busy={busy} />
@@ -459,7 +470,7 @@ function TopAlerts({ ctx, acct, waiting, onSettings, onCheck }: { ctx: Ctx; acct
   const checkPlans = v.plans.filter((p) => p.status === "check");
   const checkPos = v.positions.filter((p) => p.status === "check");
   const firstCheck: Key | null = checkPos[0] ? { kind: "pos", id: checkPos[0].id } : checkPlans[0] ? { kind: "plan", id: checkPlans[0].id } : null;
-  const issues = holdingIssues(acct, v.positions, v.untracked);
+  const issues = holdingIssues(acct, v.positions, v.untracked, etfShown(v)?.conf.code);
   return (
     <>
       {!v.key_saved && <p className="rounded-xl bg-card p-3 text-sm text-warning">설정 → 키움 연결에서 모의투자 키를 먼저 넣어 주세요.</p>}
@@ -589,8 +600,9 @@ function StatusLine({ v, acct }: { v: AutoView; acct: Account | null }) {
       `보유 ${pos.length}:`,
       ...pos,
       ...(acct
-        ? [`키움 잔고 ${acct.balance.holdings.length}종목 · 앱 규칙 밖: ${holdingIssues(acct, v.positions, v.untracked).map((h) => `${h.name}(${h.code}) ${h.qty}주${h.kind === "extra" ? "(기록보다 많음)" : ""} @${h.avg_price ?? "-"} ${h.ret ?? ""}%`).join(", ") || "없음"}`]
+        ? [`키움 잔고 ${acct.balance.holdings.length}종목 · 앱 규칙 밖: ${holdingIssues(acct, v.positions, v.untracked, etfShown(v)?.conf.code).map((h) => `${h.name}(${h.code}) ${h.qty}주${h.kind === "extra" ? "(기록보다 많음)" : ""} @${h.avg_price ?? "-"} ${h.ret ?? ""}%`).join(", ") || "없음"}`]
         : []),
+      ...etfDiag(v.etf),
       `기록 (최근 ${v.log.length}):`,
       ...v.log.map((l) => `  ${l.ts} ${l.text}`),
     ].join("\n");
@@ -1526,6 +1538,7 @@ async function copyText(text: string) {
 
 // 안전장치: 1회 주문 상한 · 하루 손실 한도 · 위험 종목 제외 · 비상 정지
 function Safety({ v, run, busy }: { v: AutoView; run: Run; busy: boolean }) {
+  const etfMine = v.etf?.hold.qty ?? 0; // 노는 돈 ETF 앱 몫 (개인 보유분은 비상 정지에서도 그대로)
   const s = v.settings;
   const [cap, setCap] = useState(String(s.order_cap ?? 20000000));
   const [loss, setLoss] = useState(String(s.daily_loss_pct ?? 8));
@@ -1539,8 +1552,8 @@ function Safety({ v, run, busy }: { v: AutoView; run: Run; busy: boolean }) {
     );
   const stop = (sellAll: boolean) => {
     const msg = sellAll
-      ? "비상 정지: 새 매수를 끄고, 매수 주문·후보를 취소하고, 보유 종목을 전부 시장가로 팝니다. 계속할까요?"
-      : "비상 정지: 새 매수를 끄고, 오늘 매수 주문·대기 후보를 취소합니다 (보유 종목은 목표·손절·기간만료 그대로). 계속할까요?";
+      ? `비상 정지: 새 매수를 끄고, 매수 주문·후보를 취소하고, 보유 종목을 전부 시장가로 팝니다${etfMine > 0 ? ` · 노는 돈 ETF(앱이 산 ${etfMine.toLocaleString("ko-KR")}주)도 함께 팔아요 (원래 들고 있던 것은 그대로)` : ""}. 계속할까요?`
+      : "비상 정지: 새 매수를 끄고, 오늘 매수 주문·대기 후보를 취소합니다 (보유 종목은 목표·손절·기간만료 그대로 · 노는 돈 ETF 는 팔지 않음). 계속할까요?";
     if (!confirm(msg)) return;
     run(() => api("/api/auto/emergency", { body: { sell_all: sellAll } }), sellAll ? "비상 정지 · 전부 팔기 주문" : "비상 정지 · 새 매수 멈춤");
   };

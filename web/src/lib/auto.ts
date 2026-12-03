@@ -74,6 +74,48 @@ export interface HoldingIssue {
   avg_price?: number | null;
   ret?: number | null;
 }
+// 노는 돈 → 코스피200 ETF (서버 autotrade_etf.py) — v2b 포지션과 따로 기록
+export interface EtfConf {
+  enabled: boolean;
+  code: string;
+  name: string;
+  entry_ma: number; // 이 선과 exit_ma 선 둘 다 위면 삼 (ON)
+  exit_ma: number; // 이 선 아래로 내려오면 팜 (OFF) · 그 사이는 그대로
+  keep_cash_pct: number;
+  min_order: number;
+  sell_mode: "pre_close" | "open_then_buy";
+}
+export interface EtfOrder {
+  id: number;
+  date: string;
+  side: "buy" | "sell";
+  kind: string; // pre_close · market · limit · manual(영웅문에서 직접)
+  reason: string;
+  qty: number;
+  filled: number;
+  amount: number;
+  limit_price: number | null;
+  pnl: number | null;
+  status: string; // sending · sent · unknown · done · nofill · failed
+  order_no: string | null;
+  msg?: string | null;
+  updated_at?: string;
+}
+export interface EtfView {
+  conf: EtfConf;
+  signal: { on: boolean | null; basis?: string; last?: string | null; close?: number; ma?: number; gap?: number; ma_days?: number; ma_exit?: number; gap_exit?: number; exit_days?: number; kept?: boolean; why?: string };
+  hold: { qty: number; avg: number; price: number | null; value: number | null; ret: number | null };
+  today: EtfOrder[];
+  recent: EtfOrder[];
+  realized: number;
+  pending: number;
+  base?: number | null; // 켜기 전부터 있던 그 종목 수량 (개인 보유 · 건드리지 않음)
+}
+// ETF 를 화면에 보여야 하는지 (켜져 있거나, 들고 있거나, 주문이 걸려 있음)
+export const etfShown = (v: AutoView | null | undefined): EtfView | null => {
+  const e = v?.etf;
+  return e && (e.conf.enabled || e.hold.qty > 0 || e.pending > 0 || e.today.length > 0) ? e : null;
+};
 export interface AutoView {
   key_saved: boolean;
   settings: { enabled: boolean; mode: "approve" | "auto"; order_cap?: number; daily_loss_pct?: number; skip_risky?: boolean };
@@ -91,6 +133,7 @@ export interface AutoView {
   version?: string;
   deploy?: string | null; // 마지막 배포 결과
   now?: string;
+  etf?: EtfView;
 }
 export interface Account {
   cash: { orderable: number | null; deposit: number | null };
@@ -119,13 +162,15 @@ export const holdingIssues = (
   acct: Account | null,
   positions: { code: string; status: string; qty?: number; sold_qty?: number }[],
   server?: HoldingIssue[],
+  skip?: string | null, // 노는 돈 ETF 종목코드: 앱이 따로 관리하므로 '앱 규칙 밖'으로 보지 않는다
 ): HoldingIssue[] => {
-  if (!acct) return server ?? [];
+  if (!acct) return (server ?? []).filter((h) => h.code !== skip);
   const ours = new Map<string, number>();
   for (const p of positions)
     if (p.status !== "closed") ours.set(p.code, (ours.get(p.code) ?? 0) + Math.max(0, (p.qty ?? 0) - (p.sold_qty ?? 0)));
   const out: HoldingIssue[] = [];
   for (const h of acct.balance.holdings) {
+    if (skip && h.code === skip) continue;
     const mine = ours.get(h.code);
     const base = { code: h.code, name: h.name, held: h.qty, avg_price: h.avg_price, ret: h.ret };
     if (mine === undefined) out.push({ ...base, kind: "untracked", qty: h.qty });

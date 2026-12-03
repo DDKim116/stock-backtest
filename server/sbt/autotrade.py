@@ -24,6 +24,8 @@ import time
 from typing import Callable
 
 from .api.store import _lock
+from .autotrade_etf import BUY_FROM as ETF_BUY_FROM, BUY_UNTIL as ETF_BUY_UNTIL, PRE_FROM, PRE_UNTIL, \
+    WAIT_UNTIL, EtfMixin, etf_norm
 from .broker.kiwoom import KiwoomUncertain
 
 # KRX 휴장일 (주말 제외). 틀려도 그날 주문이 거부될 뿐이고, 보유일 계산은 실제 시세 데이터로 한다.
@@ -46,6 +48,8 @@ DEFAULTS = {
     "order_cap": 20_000_000,  # 1회 주문 금액 상한 (원) — 넘으면 그 후보는 사지 않음
     "daily_loss_pct": 8.0,  # 하루 손실 한도: 전날 마감 계좌보다 이만큼(%) 줄면 다음 거래일 매수 하루 쉼 (0 = 끔)
     "skip_risky": True,  # 관리종목·거래정지·투자경고/위험·단기과열·정리매매 종목은 후보에서 뺌
+    # 노는 돈 → 코스피200 ETF (autotrade_etf.py). 기본 꺼짐: {enabled, code, name, ma, keep_cash_pct, sell_mode}
+    "etf": None,
 }
 # 전략 색 (차트·목록에서 같은 색). 상승 빨강·하락 파랑·강조 호박색과 겹치지 않게
 COLORS = ["#A99CF5", "#3CC4B4", "#F08A5D", "#7EC8F2", "#E3B341", "#B5E655", "#FF7AB8"]
@@ -78,6 +82,7 @@ SHORT_WAIT = 180  # 초: 키움 잔고가 앱 기록보다 적게 보일 때(반
 CHECK_REMIND = (dt.time(8, 50), dt.time(12, 0), dt.time(14, 0))  # '확인 필요'가 남아 있으면 다시 알리는 때
 BAL_STALE_OK = 300  # 초: 이번에 잔고를 못 읽으면 이만큼 안에 정상으로 읽은 잔고로 '이 종목은 우리 몫뿐'인지 판단
 CHECK_STOP_STEP, CHECK_STOP_MAX = 3.0, 4  # 확인 필요 종목 손절선 아래 알림: 손절선 대비 3%p 더 떨어질 때마다, 하루 최대 4번
+WAIT_NOTE = "09:25"  # ETF 판 돈을 기다리는 v2b 매수의 마지막 주문 시각 (autotrade_etf.WAIT_UNTIL)
 RETARGET_EVERY = 300  # 초: 목표가 주문이 빠진 보유 종목에 다시 거는 간격
 
 
@@ -92,7 +97,7 @@ def next_trading_day(d: dt.date) -> dt.date:
     return d
 
 
-class Auto:
+class Auto(EtfMixin):
     def __init__(self, store, kw, get_runner: Callable, notify: Callable[[str, str], None],
                  parse_text: Callable, log_print=print):
         self.store, self.kw, self.get_runner, self.notify, self.parse_text = store, kw, get_runner, notify, parse_text
@@ -157,6 +162,7 @@ class Auto:
                     if c not in have:
                         db.execute(f"ALTER TABLE {table} ADD COLUMN {c} {typ}")
             db.commit()
+        self._etf_init()
 
     # ------------------------------------------------------------ 저장
     def _q(self, sql: str, args=()) -> list[dict]:
@@ -206,6 +212,7 @@ class Auto:
             self._save(s)
         for k in ("strategy_id", "per_trade", "daily_max", "rank"):
             s.pop(k, None)
+        s["etf"] = etf_norm(s.get("etf"))  # 예전 'ma' → entry_ma
         return s
 
     def _save(self, s: dict) -> None:
@@ -223,11 +230,17 @@ class Auto:
             raise ValueError("1회 주문 상한은 10만~10억 원")
         if not 0 <= float(s["daily_loss_pct"]) <= 50:
             raise ValueError("하루 손실 한도는 0~50%")
+        etf_on = False
+        if kw.get("etf") is not None:
+            etf_on = bool(kw["etf"].get("enabled")) and not s["etf"].get("enabled")
+            s["etf"] = self.etf_check({**s["etf"], **kw["etf"]})
         if kw.get("enabled"):  # 다시 켜면 '오늘 멈춤' 표시를 지운다
             st = self._state()
             if st.get("halted"):
                 self._set_state(halted=None, halted_why=None)
         self._save(s)
+        if etf_on:  # 켤 때 지금 키움에 있는 그 종목 = 개인 보유분(기준값)으로 적는다
+            self.etf_reset_base(dt.datetime.now())
         legacy = {k: kw[k] for k in ("per_trade", "daily_max") if kw.get(k) is not None}
         if kw.get("strategy_id"):
             first = s["strategies"][0]["id"] if s["strategies"] else None
@@ -305,8 +318,14 @@ class Auto:
         try:
             b = self._balance(now, mode)
             if b.get("assets"):
-                self._x("INSERT OR REPLACE INTO at_equity (date, assets, pnl, ts) VALUES (?, ?, ?, ?)",
-                        (day, float(b["assets"]), b.get("pnl"), now.isoformat(timespec="seconds")))
+                try:  # ETF 평가액 (하루 손실 한도에서 ETF 손익을 뺄 기준) · 현재가를 못 읽으면 마지막 가격·평균가
+                    etf = self._etf_value(now, mode, fallback=True) if self._etf_relevant(self.etf_conf()) else 0.0
+                except Exception:  # noqa: BLE001
+                    etf = None
+                if etf is None:
+                    self.log(now, "⚠ 장 마감 ETF 평가액을 못 적음 — 내일 하루 손실 한도는 '기록만' (ETF 손익을 뺄 기준이 없음)")
+                self._x("INSERT OR REPLACE INTO at_equity (date, assets, pnl, ts, etf) VALUES (?, ?, ?, ?, ?)",
+                        (day, float(b["assets"]), b.get("pnl"), now.isoformat(timespec="seconds"), etf))
         except Exception as e:  # noqa: BLE001
             self.log(now, f"⚠ 계좌 금액 기록 실패: {e}")
 
@@ -352,7 +371,9 @@ class Auto:
         return {"days": sorted(days.values(), key=lambda x: x["date"]), "equity": eq, "start": start,
                 "slip": {"n": len(slips), "avg": round(sum(slips) / len(slips), 2) if slips else None},
                 "buy_amount": round(tot["buy"]), "sell_amount": round(tot["sell"]),
-                "buys": buys, "holidays": sorted(KRX_HOLIDAYS)}
+                "buys": buys, "holidays": sorted(KRX_HOLIDAYS),
+                # 노는 돈 ETF 실현 손익 (v2b 손익 days 와 섞지 않는다)
+                "etf_days": self.etf_days()}
 
     def remove_strategy(self, sid: int) -> None:
         s = self.settings()
@@ -552,6 +573,7 @@ class Auto:
             "untracked": self._state().get("untracked") or [],
             "untracked_at": self._state().get("untracked_at"),
             "state": self._state(),
+            "etf": self.etf_view(today),
         }
 
     def approve(self, pid: int, ok: bool, now: dt.datetime) -> None:
@@ -734,14 +756,12 @@ class Auto:
             self.notify(f"⚠ 확인 필요 · {pos['name']}",
                         f"{why}\n키움 앱에서 주문·잔고를 확인한 뒤 앱에서 '다시 관리' 또는 '정리됨'을 눌러 주세요 (그전까지 자동 매매가 손대지 않음)")
 
-    def _place_buys(self, now: dt.datetime, today: str, mode: str) -> None:
+    def _place_buys(self, now: dt.datetime, today: str, mode: str, wait_etf: bool = False) -> None:
+        """wait_etf: ETF 매도 체결을 기다리는 중 — 돈이 모자란 후보는 건너뛰지 않고 '기다림'으로 둔다 (체결 확인 뒤 다시)."""
         for p in self.plans(today):
             if p["status"] == "proposed":
                 self._upd("at_plans", p["id"], now, status="expired", msg="승인하지 않아 사지 않음")
-        order = {x["id"]: k for k, x in enumerate(self.settings()["strategies"])}
-        on = {x["id"] for x in self.settings()["strategies"] if x.get("enabled", True)}
-        plans = [p for p in self.live_plans(today) if (p["strategy_id"] or next(iter(order), None)) in on or not order]
-        plans.sort(key=lambda p: (order.get(p["strategy_id"], 0), p["trade_date"], p["rank"]))
+        plans = self._buy_plans(today)
         if not plans:
             return
         cap = float(self.settings().get("order_cap") or 0)
@@ -751,13 +771,17 @@ class Auto:
         except Exception as e:  # noqa: BLE001
             held = None
             self.log(now, f"⚠ 매수 전 잔고를 못 읽음 (결과 모르는 주문은 잔고로 판정하지 않고 알리기만): {e}")
-        placed, unsure = [], []
+        placed, unsure, waiting, placed_codes = [], [], [], []
         for p in plans:
             need = p["qty"] * p["limit_price"] * 1.001
             if cap and need > cap * 1.06:  # 지정가(+5%) 여유는 봐줌
                 self._upd("at_plans", p["id"], now, status="skipped", msg=f"1회 주문 상한({cap / 1e4:,.0f}만) 초과")
                 continue
             if orderable < need:
+                if wait_etf:
+                    self._upd("at_plans", p["id"], now, msg="ETF 매도 체결 기다리는 중 · 판 돈으로 주문")
+                    waiting.append(p["name"])
+                    continue
                 if today < (p["valid_until"] or p["trade_date"]):
                     self._upd("at_plans", p["id"], now, msg="주문가능금액 부족 · 내일 다시 시도")
                 else:
@@ -783,12 +807,34 @@ class Auto:
             orderable -= need
             self._upd("at_plans", p["id"], now, status="ordered", order_no=no, msg="")
             placed.append(f"{p['name']} {p['qty']}주" + (f" @{p['limit_price']:,}" if p["entry_kind"] == "limit" else ""))
+            placed_codes.append(p)
+        if waiting and self._once(now, "etf_wait_log", 600):
+            self.log(now, f"v2b 매수 {len(waiting)}건은 ETF 매도 체결을 기다립니다 (확인되면 바로 주문, 늦어도 {WAIT_NOTE})")
+        if placed and now.time() >= OPEN:  # 장 시작 뒤 주문: 시초가 동시호가가 아님 → 시초가 대비를 남긴다
+            self._late_note(now, mode, placed_codes)
         if placed:
             self.log(now, "매수 주문: " + ", ".join(placed))
             self.notify(f"매수 주문 {len(placed)}건", ", ".join(placed[:6]) + " · 지정가")
         if unsure:
             self.notify(f"⚠ 매수 주문 결과 확인 중 {len(unsure)}건",
                         ", ".join(unsure[:6]) + " · 키움 응답이 없어 다시 내지 않고 체결 내역으로 확인합니다")
+
+    def _late_note(self, now: dt.datetime, mode: str, plans: list[dict]) -> None:
+        """장 시작 뒤에 낸 매수(ETF 판 돈을 기다렸다가 등): 지금 가격이 시초가보다 얼마나 다른지 기록 (백테스트는 시초가 매수)."""
+        fn = getattr(self.kw, "quotes_full", None)
+        if fn is None:
+            return
+        try:
+            q = fn(mode, [p["code"] for p in plans])
+        except Exception:  # noqa: BLE001
+            return
+        parts = []
+        for p in plans:
+            x = q.get(p["code"]) or {}
+            if x.get("open") and x.get("price"):
+                parts.append(f"{p['name']} 시초가 {x['open']:,.0f} → 지금 {x['price']:,.0f} ({(x['price'] / x['open'] - 1) * 100:+.1f}%)")
+        if parts:
+            self.log(now, f"{now:%H:%M} 장 시작 뒤 매수 (시초가 대비): " + " · ".join(parts))
 
     def _place_target(self, now: dt.datetime, pos: dict, mode: str, today: str, after_cancel: bool = False) -> None:
         """목표가 지정가 매도. after_cancel: 방금 목표가 주문을 취소했으면 키움이 처리할 때까지 '매도가능수량 부족'이 나서 잠깐 기다렸다 다시.
@@ -1531,6 +1577,13 @@ class Auto:
                 if dt.time(9, 0) <= now.time() < STOP_UNTIL:
                     self._place_target(now, self._q("SELECT * FROM at_positions WHERE id = ?", (pos["id"],))[0], mode, today,
                                        after_cancel=True)
+        try:  # 노는 돈 ETF: 영웅문에서 직접 사고판 것은 잔고에 맞추고, '앱 규칙 밖 보유'로 경고하지 않는다
+            self._etf_reconcile(now, mode, force=force)
+            conf = self.etf_conf()
+            if self._etf_relevant(conf):
+                holdings = [h for h in holdings if h["code"] != conf["code"]]
+        except Exception as e:  # noqa: BLE001
+            self._err(now, "ETF 잔고 맞추기", e)
         self._watch_holdings(now, holdings, self.positions("active"))
 
     # ------------------------------------------------------------ 체결 확인
@@ -1781,9 +1834,22 @@ class Auto:
         assets = self._balance(now, mode).get("assets")
         if not assets or base <= 0:
             return
-        chg = (float(assets) / base - 1) * 100
+        try:  # 노는 돈 ETF 의 오늘 평가 손익은 빼고 본다 (v2b 손실 한도)
+            etf_pnl = self._etf_pnl_today(now, mode, today)
+        except Exception:  # noqa: BLE001
+            etf_pnl = None
+        record_only = etf_pnl is None  # ETF 손익을 뺄 수 없는 날: 거짓 발동을 막으려고 한도는 기록만
+        assets = float(assets) - (etf_pnl or 0.0)
+        etf_pnl = etf_pnl or 0.0
+        chg = (assets / base - 1) * 100
+        if chg <= -pct and record_only:
+            if self._warn(now, "loss_record_only"):
+                self.log(now, f"⚠ 하루 손실 한도({pct:g}%) 넘음으로 보이지만 기록만 합니다 (전날 마감 {base / 1e4:,.0f}만 → 지금 "
+                              f"{assets / 1e4:,.0f}만, {chg:+.1f}%) — 노는 돈 ETF 평가 기준이 없어 ETF 손익을 뺄 수 없음")
+            return
         if chg <= -pct:
-            why = f"전날 마감 {base / 1e4:,.0f}만 → 지금 {float(assets) / 1e4:,.0f}만 ({chg:+.1f}%)"
+            why = f"전날 마감 {base / 1e4:,.0f}만 → 지금 {assets / 1e4:,.0f}만 ({chg:+.1f}%)" + (
+                f" · ETF {etf_pnl / 1e4:+,.0f}만 뺌" if abs(etf_pnl) >= 1 else "")
             self._set_state(halted=today, halted_why=why)
             self.log(now, f"⚠ 하루 손실 한도({pct:g}%) 도달 · {why} → 다음 거래일 매수를 하루 쉽니다 "
                           "(보유 종목의 목표·손절·기간만료는 계속, 그다음 날부터 저절로 다시 삽니다)")
@@ -1804,8 +1870,9 @@ class Auto:
         self.log(now, f"손실 한도로 오늘 매수는 쉽니다 ({why}) · 내일부터 다시 삽니다")
         return True
 
-    def emergency(self, now: dt.datetime, sell_all: bool = False) -> dict:
-        """비상 정지: 새 매수 끔 · 오늘 낸 매수 주문 취소 · 대기 후보 취소 · (sell_all) 보유 전부 시장가."""
+    def emergency(self, now: dt.datetime, sell_all: bool = False, sell_etf: bool = False) -> dict:
+        """비상 정지: 새 매수 끔 · 오늘 낸 매수 주문 취소 · 대기 후보 취소 · (sell_all) 보유 전부 시장가.
+        노는 돈 ETF 는 기본으로 팔지 않는다. sell_etf=True 면 (sell_all 과 함께, 장중에) 앱 몫 ETF 도 시장가로 판다 (화면에는 아직 없음)."""
         with self.lock:
             s = self.settings()
             mode = s["account"]
@@ -1838,6 +1905,8 @@ class Auto:
                     for pos in self.positions("active"):
                         if pos["status"] == "open" and self._sell_all(now, pos, mode, "비상 정지"):
                             sold += 1
+                    if sell_etf:  # 앱 몫만 (개인 보유 etf_base 는 건드리지 않음)
+                        self._etf_emergency_sell(now, mode)
             msg = f"비상 정지 · 새 매수 끔 · 매수 주문·후보 {cancelled}건 취소" + (f" · {sold}종목 시장가 매도" if sell_all else "")
             if failed:
                 msg += f" · 취소 실패 {failed}건"
@@ -2142,14 +2211,32 @@ class Auto:
                 return False
 
         step("확인 필요 알림", lambda: self._remind_checks(now))
+        etf = self.etf_conf(s)
+        # 2-0) 노는 돈 ETF: 08:30~08:40 장전 시간외 종가(전날 종가)로 v2b 매수에 모자란 만큼 · 신호가 꺼진 날은 전부 판다
+        if etf["enabled"] and etf["sell_mode"] == "pre_close" and PRE_FROM <= t < PRE_UNTIL and st.get("etf_pre") != tstr:
+            self._set_state(etf_pre=tstr)  # 한 번만 (결과 모름이면 다시 내지 않는다)
+            step("ETF 장전 매도", lambda: self._etf_morning(now, mode, "pre"))
         # 2) 08:50 매수 + 목표가 주문 다시 걸기 (늦게 켜졌으면 09:30 까지)
         if BUY_AT <= t < LATE_BUY_UNTIL and st.get("buy_done") != tstr:
             self._set_state(buy_done=tstr)
+            wait = {"v": False}
+            if etf["enabled"]:  # 장전에 덜 팔렸거나 거절됐으면 나머지를 시장가(시초가)로 → 체결 확인 뒤 v2b 매수
+                step("ETF 아침 매도", lambda: wait.update(v=self._etf_morning(now, mode, "buy")))
+                if wait["v"]:
+                    self._set_state(etf_wait=tstr)
             if s["enabled"] and not self._buy_paused(now, tstr):
-                if not step("매수 주문", lambda: self._place_buys(now, tstr, mode)):
+                if not step("매수 주문", lambda: self._place_buys(now, tstr, mode, wait_etf=wait["v"])):
                     self._set_state(buy_retry=tstr)  # 예: 주문가능금액 조회가 일시 오류 → 09:30 까지 다시
             step("잔고 확인", lambda: self._reconcile(now, mode, ex={}, force=True))  # 밤사이(시간외 등) 직접 판 것
             step("목표가 주문", lambda: self._refresh_targets(now, tstr, mode))
+        elif BUY_AT <= t < LATE_BUY_UNTIL and st.get("etf_wait") == tstr:
+            # ETF 판 돈을 기다리는 v2b 매수: 매도가 끝난 게 확인되면(또는 09:25) 남은 후보를 주문한다
+            step("ETF 체결 확인", lambda: self._etf_sync(now, mode))
+            if self._etf_wait_done(now) or t >= WAIT_UNTIL:
+                self._set_state(etf_wait=None)
+                if s["enabled"]:
+                    if not step("매수 주문", lambda: self._place_buys(now, tstr, mode)):
+                        self._set_state(buy_retry=tstr)
         elif BUY_AT <= t < LATE_BUY_UNTIL and st.get("buy_retry") == tstr and s["enabled"]:
             # 이미 낸 주문은 '주문함'·'확인 대기'라 다시 내지 않는다 (승인된 것 중 아직 안 낸 것만)
             if step("매수 주문", lambda: self._place_buys(now, tstr, mode)):
@@ -2171,11 +2258,20 @@ class Auto:
             if t < STOP_UNTIL:
                 step("손절 감시", lambda: self._check_stops(now, mode))
             step("하루 손실 한도", lambda: self._loss_guard(now, mode))
+            if self._etf_pending():
+                step("ETF 체결 확인", lambda: self._etf_sync(now, mode))
+            if etf["enabled"] and t < STOP_UNTIL:
+                step("ETF 꺼짐 매도", lambda: self._etf_off_sell(now, mode))
+        # 5-1) 노는 돈 ETF: 켜진 날 15:10~15:19 남는 현금으로 산다 (한 번, 주문 전 오류면 그 안에서 다시)
+        if etf["enabled"] and ETF_BUY_FROM <= t < ETF_BUY_UNTIL and st.get("etf_pm") != tstr:
+            if step("ETF 매수", lambda: self._etf_afternoon(now, mode)):
+                self._set_state(etf_pm=tstr)
         # 6) 마무리
         if t >= CLOSE_AT and st.get("close_done") != tstr:
             # 마무리 안에서 마지막 체결 확인까지 한다. 체결 조회가 안 되면 다음 확인 때 다시 (끝난 것으로 치지 않는다)
             if step("마무리", lambda: self._finish_day(now, tstr)):
                 self._set_state(close_done=tstr)
+                step("ETF 마무리", lambda: self._etf_finish(now, mode))
                 step("계좌 금액 기록", lambda: self._snap_equity(now, tstr, mode))
         # 7) 프리·애프터장(NXT) '놓친 목표가' 기록 — 주문 없이 기록만 (모의투자는 NXT 주문이 안 됨)
         if hasattr(self.kw, "quotes_full"):

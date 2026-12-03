@@ -28,6 +28,7 @@ interface Daily {
   slip?: { n: number; avg: number | null }; // 시장가 매도(손절·기간만료)의 기준가 대비 체결가
   buy_amount?: number; // 산 금액 합계
   sell_amount?: number; // 판 금액 합계
+  etf_days?: { date: string; pnl: number; items: { id: number; qty: number; amount: number; pnl: number; ret: number | null; reason: string }[] }[]; // 노는 돈 ETF 실현 (따로)
 }
 const START = 50_000_000; // 모의투자 계좌 시작 금액
 
@@ -102,6 +103,11 @@ export default function PnlChart({
   const sel = pick ? days.find((d) => d.date === pick) : null;
   const wins = days.flatMap((d) => d.items).filter((x) => x.pnl > 0).length;
   const cnt = days.flatMap((d) => d.items).length;
+  // 노는 돈 ETF 실현 손익: 막대·선(v2b)과 섞지 않고 따로 한 줄
+  const etfDays = (data.etf_days ?? []).filter((d) => d.date >= from);
+  const etfSum = etfDays.reduce((s, d) => s + d.pnl, 0);
+  const etfN = etfDays.reduce((s, d) => s + d.items.length, 0);
+  const etfSel = pick ? (data.etf_days ?? []).find((d) => d.date === pick) : null;
 
   // 꺾은선
   const W = 300;
@@ -245,6 +251,16 @@ export default function PnlChart({
         )}
       </div>
 
+      {(data.etf_days ?? []).length > 0 && (
+        <div className="flex items-baseline justify-between gap-2 rounded-lg bg-background px-3 py-2 text-xs">
+          <span className="min-w-0">
+            <span className="font-semibold">노는 돈 ETF</span> 실현 <span className="text-faint">· 위 막대·선과 따로</span>
+          </span>
+          <span className="tabular shrink-0">
+            <b className={tone(etfSum)}>{man(etfSum)}</b> · {etfN}번 팜
+          </span>
+        </div>
+      )}
       {sel && (
         <div className="space-y-1 rounded-lg bg-background p-3">
           <div className="flex items-baseline justify-between text-sm">
@@ -266,6 +282,16 @@ export default function PnlChart({
                     {it.reason} · {md(it.entry_date)} 매수
                     {it.slip != null && ` · 밀림 ${it.slip > 0 ? "+" : ""}${it.slip.toFixed(2)}%`}
                   </span>
+                </span>
+                <span className={`tabular text-xs ${tone(it.ret ?? 0)}`}>{it.ret == null ? "–" : `${it.ret > 0 ? "+" : ""}${it.ret.toFixed(1)}%`}</span>
+                <span className={`tabular text-right font-semibold ${tone(it.pnl)}`}>{man(it.pnl)}</span>
+              </div>
+            ))}
+            {etfSel?.items.map((it) => (
+              <div key={`etf-${it.id}`} className="grid grid-cols-[minmax(0,1fr)_auto_auto] items-baseline gap-3 py-1.5 text-sm">
+                <span className="flex min-w-0 items-center gap-1.5 truncate">
+                  <span className="whitespace-nowrap rounded border border-border px-1 text-[10px] font-bold text-muted">ETF</span>
+                  <span className="truncate text-[11px] text-faint">{it.reason} · 따로 (위 합계에 안 들어감)</span>
                 </span>
                 <span className={`tabular text-xs ${tone(it.ret ?? 0)}`}>{it.ret == null ? "–" : `${it.ret > 0 ? "+" : ""}${it.ret.toFixed(1)}%`}</span>
                 <span className={`tabular text-right font-semibold ${tone(it.pnl)}`}>{man(it.pnl)}</span>

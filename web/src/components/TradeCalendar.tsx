@@ -47,6 +47,12 @@ export interface Daily {
   start?: string | null;
   buys?: DailyBuy[];
   holidays?: string[];
+  etf_days?: EtfDay[]; // 노는 돈 ETF 실현 손익 (v2b 와 따로)
+}
+export interface EtfDay {
+  date: string;
+  pnl: number;
+  items: { id: number; qty: number; amount: number; pnl: number; ret: number | null; reason: string }[];
 }
 const START = 50_000_000; // 모의투자 계좌 시작 금액 (손익 그래프와 같음)
 const WD = ["일", "월", "화", "수", "목", "금", "토"];
@@ -112,12 +118,13 @@ function useIndex(data: Daily | null) {
     for (const b of data?.buys ?? []) buys.set(b.date, [...(buys.get(b.date) ?? []), b]);
     const eq = new Map((data?.equity ?? []).map((e) => [e.date, e.assets]));
     const hol = new Set(data?.holidays ?? []);
+    const etf = new Map((data?.etf_days ?? []).map((d) => [d.date, d]));
     const cumAt = (date: string) => {
       let v = 0;
       for (const d of data?.days ?? []) if (d.date <= date) v += d.pnl;
       return v;
     };
-    return { sells, buys, eq, hol, cumAt };
+    return { sells, buys, eq, hol, cumAt, etf };
   }, [data]);
 }
 
@@ -157,6 +164,8 @@ export function CalendarMonth({
   const worst = monthDays.reduce<DailyDay | null>((w, d) => (d.pnl < 0 && (!w || d.pnl < w.pnl) ? d : w), null);
   const maxAbs = Math.max(1, ...monthDays.map((d) => Math.abs(d.pnl)));
   const thisMonth = today.slice(0, 7);
+  const etfMonth = (data?.etf_days ?? []).filter((d) => d.date.startsWith(month));
+  const etfSum = etfMonth.reduce((s, d) => s + d.pnl, 0);
 
   return (
     <InfoGroup>
@@ -225,6 +234,14 @@ export function CalendarMonth({
             </div>
           ))}
         </dl>
+        {etfMonth.length > 0 && (
+          <p className="tabular -mt-1.5 flex justify-between rounded-lg bg-background px-2 py-1.5 text-xs">
+            <span>
+              노는 돈 ETF 실현 <span className="text-faint">· 위 숫자와 따로</span>
+            </span>
+            <b className={tone(etfSum)}>{manS(etfSum)}</b>
+          </p>
+        )}
 
         {/* 달력 (일~토) */}
         <div>
@@ -243,6 +260,7 @@ export function CalendarMonth({
               const hol = idx.hol.has(date);
               const s = idx.sells.get(date);
               const nb = idx.buys.get(date)?.length ?? 0;
+              const ne = idx.etf.get(date)?.items.length ?? 0;
               const ns = s?.items.length ?? 0;
               const pnl = s?.pnl ?? null;
               const on = day === date;
@@ -254,7 +272,7 @@ export function CalendarMonth({
                   : undefined;
               const label = `${+date.slice(5, 7)}월 ${+date.slice(8)}일 ${WD[wd]}요일${hol ? " 휴장" : ""} · ${
                 ns || nb ? `${pnl != null ? `실현 손익 ${manS(pnl)} · ` : ""}매수 ${nb} · 매도 ${ns}` : "매매 없음"
-              }`;
+              }${ne ? ` · ETF 매도 ${ne}` : ""}`;
               return (
                 <button
                   key={date}
@@ -275,10 +293,11 @@ export function CalendarMonth({
                   {pnl != null && (
                     <span className="tabular truncate text-center text-[11px] font-semibold leading-tight text-foreground">{manS(pnl)}</span>
                   )}
-                  {(nb > 0 || ns > 0) && (
+                  {(nb > 0 || ns > 0 || ne > 0) && (
                     <span className="tabular mt-auto text-center text-[9px] leading-tight text-muted">
                       {nb > 0 && <span className="block">매수 {nb}</span>}
                       {ns > 0 && <span className="block">매도 {ns}</span>}
+                      {ne > 0 && <span className="block">ETF</span>}
                     </span>
                   )}
                 </button>
@@ -315,6 +334,7 @@ export function CalendarDay({
     );
   const s = idx.sells.get(day);
   const buys = idx.buys.get(day) ?? [];
+  const etf = idx.etf.get(day);
   const cum = idx.cumAt(day);
   const eq = idx.eq.get(day);
   const wd = new Date(day + "T00:00:00Z").getUTCDay();
@@ -413,6 +433,27 @@ export function CalendarDay({
           </ul>
         )}
       </div>
+
+      {etf && (
+        <div>
+          <h4 className="mb-1 text-sm font-semibold">
+            노는 돈 ETF 매도 <span className="tabular text-muted">{etf.items.length}</span>
+            <span className={`tabular ml-2 text-xs font-normal ${tone(etf.pnl)}`}>{manS(etf.pnl)}</span>
+          </h4>
+          <ul className="divide-y divide-border">
+            {etf.items.map((it) => (
+              <li key={it.id} className="grid min-h-11 grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-3 py-1.5 text-sm">
+                <span className="min-w-0 truncate text-xs text-muted">
+                  {it.qty.toLocaleString("ko-KR")}주 · {it.reason}
+                </span>
+                <span className={`tabular text-xs ${tone(it.ret ?? 0)}`}>{it.ret == null ? "–" : `${it.ret > 0 ? "+" : ""}${it.ret.toFixed(1)}%`}</span>
+                <span className={`tabular text-right font-semibold ${tone(it.pnl)}`}>{manS(it.pnl)}</span>
+              </li>
+            ))}
+          </ul>
+          <p className="mt-1 text-[11px] text-faint">그날 실현·누적 손익(위)에는 안 들어가요 · v2b 와 따로</p>
+        </div>
+      )}
     </section>
   );
 }

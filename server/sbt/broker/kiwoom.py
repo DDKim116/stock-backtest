@@ -568,6 +568,17 @@ def sell_market(mode: str, code: str, qty: int) -> str:
     return _ord(mode, "kt10001", {"stk_cd": code, "ord_qty": str(qty), "ord_uv": "", "trde_tp": "3"})
 
 
+# 장전 시간외 종가(08:30~08:40, 전일 종가로 체결) 주문의 trde_tp.
+# ⚠ 확인 필요: 키움 REST kt10001 문서의 trde_tp 표에서 '61 = 장시작전시간외'로 알고 있으나 실제 응답으로 확인 안 됨
+#   (81 = 장마감후시간외, 62 = 시간외단일가). 모의투자가 받는지도 모름 → `python -m sbt.preclose_probe` 로 08:30~08:40 에 시험.
+PRE_CLOSE_TP = "61"
+
+
+def sell_preclose(mode: str, code: str, qty: int) -> str:
+    """장전 시간외 종가 매도 (가격 없이, 전일 종가로). 거절되면 KiwoomError — 자동 매매는 시초가 매도로 바꾼다."""
+    return _ord(mode, "kt10001", {"stk_cd": code, "ord_qty": str(qty), "ord_uv": "", "trde_tp": PRE_CLOSE_TP})
+
+
 def cancel(mode: str, code: str, ord_no: str) -> str:
     return _ord(mode, "kt10003", {"orig_ord_no": ord_no.zfill(7), "stk_cd": code, "cncl_qty": "0"})
 

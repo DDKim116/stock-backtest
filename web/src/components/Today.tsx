@@ -3,11 +3,12 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { api } from "@/lib/api";
 import { pct, retClass } from "@/lib/format";
-import { type AutoView, heldDays, pnlOf, type Position as Pos, stratOf, wonShort } from "@/lib/auto";
+import { type AutoView, etfShown, heldDays, pnlOf, type Position as Pos, stratOf, wonShort } from "@/lib/auto";
 import type { Spec, Trade } from "@/lib/types";
 import { useBackClose } from "@/lib/useBackClose";
 import { Upcoming } from "./Calendar";
 import MarketPulse from "./MarketPulse";
+import { EtfHomeRow } from "./EtfRow";
 import { Explain, InfoButton, InfoGroup, Swap } from "./ui/Info";
 import PnlChart from "./PnlChart";
 import TradeChart from "./TradeChart";
@@ -23,7 +24,7 @@ interface IndexQ {
 }
 interface Account {
   cash: { orderable: number | null };
-  balance: { assets: number | null; pnl: number | null; ret: number | null };
+  balance: { assets: number | null; pnl: number | null; ret: number | null; holdings?: { code: string; pnl: number | null }[] };
 }
 interface RealAccount {
   saved: boolean;
@@ -165,6 +166,7 @@ export default function Today({
       setAuto(a);
       setErr(null);
       const codes = a.positions.filter((p) => p.status !== "closed").map((p) => p.code);
+      if (a.etf && a.etf.hold.qty > 0) codes.push(a.etf.conf.code); // 노는 돈 ETF 지금 가격
       const live = a.key_saved;
       const jobs: Promise<unknown>[] = [
         api<WatchView>("/api/watch").then(setWatch, () => {}),
@@ -337,7 +339,14 @@ export default function Today({
             <div className={`rounded-xl ${selGlow}`} style={selStyle}>
             <PnlChart
               assets={acct?.balance.assets ?? null}
-              unrealized={acct?.balance.pnl ?? null}
+              unrealized={(() => {
+                // 들고 있는 종목 평가손익에서 노는 돈 ETF 몫은 뺀다 (v2b 숫자와 섞지 않게)
+                const pnl = acct?.balance.pnl;
+                if (pnl == null) return null;
+                const code = etfShown(auto)?.conf.code;
+                const h = code ? acct!.balance.holdings?.find((x) => x.code === code) : undefined;
+                return pnl - (h?.pnl ?? 0);
+              })()}
               colorOf={(sid) => auto.strategies.find((x) => x.id === sid)?.color ?? "var(--faint)"}
               onCalendar={onTradeCalendar}
             />
@@ -377,9 +386,10 @@ export default function Today({
             {(() => {
               const showReal = selAcct !== "mock" && realReady ? rb!.holdings : [];
               const showMock = selAcct !== "real" ? active : [];
+              const etf = selAcct !== "real" ? etfShown(auto) : null;
               return (
                 <div className="mt-0.5 divide-y divide-border">
-                  {showReal.length === 0 && showMock.length === 0 && (
+                  {showReal.length === 0 && showMock.length === 0 && !etf && (
                     <p className="py-2.5 text-sm text-faint">
                       {selAcct !== "real"
                         ? "보유 종목이 없습니다."
@@ -429,6 +439,7 @@ export default function Today({
                       </button>
                     );
                   })}
+                  {etf && <EtfHomeRow e={etf} price={quotes[etf.conf.code]?.price} onClick={() => onGo("auto")} />}
                   {showMock.length > 6 && (
                     <button type="button" onClick={() => onGo("auto")} className="min-h-10 w-full text-left text-xs text-accent">
                       외 {showMock.length - 6}종목 · 모두 보기
