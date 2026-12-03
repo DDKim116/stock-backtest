@@ -34,7 +34,8 @@ PCT, CAP, DAILY = 0.10, 20_000_000, 10
 ETF_COST = 0.0005
 
 
-def v2b_etf(g: Leg, days: pd.DatetimeIndex, idx_ret: np.ndarray, on: np.ndarray | None) -> tuple[pd.Series, float, int]:
+def v2b_etf(g: Leg, days: pd.DatetimeIndex, idx_ret: np.ndarray, on: np.ndarray | None,
+            cost: float = ETF_COST) -> tuple[pd.Series, float, int]:
     """v2b + 노는 돈 ETF. on=None 이면 ETF 안 씀(지금처럼 현금). on[i] = 어제 종가 기준 ETF 들어도 되는지.
     반환: 일간 수익률, ETF 비율 평균, 산 종목 수."""
     by_day: dict = {}
@@ -50,12 +51,12 @@ def v2b_etf(g: Leg, days: pd.DatetimeIndex, idx_ret: np.ndarray, on: np.ndarray 
         start = cash + etf + sum(x[1] for x in open_)
         etf *= 1 + idx_ret[i]
         keep = []
-        for e, cost, r, code in open_:
+        for e, paid, r, code in open_:
             if pd.notna(e) and pd.Timestamp(e) < d:
-                cash += cost * (1 + r / 100)
+                cash += paid * (1 + r / 100)
                 held.discard(code)
             else:
-                keep.append([e, cost, r, code])
+                keep.append([e, paid, r, code])
         open_ = keep
         eq = cash + etf + sum(x[1] for x in open_)
         n = 0
@@ -64,9 +65,9 @@ def v2b_etf(g: Leg, days: pd.DatetimeIndex, idx_ret: np.ndarray, on: np.ndarray 
                 continue
             amt = min(eq * PCT, CAP)
             if cash < amt and etf > 0:  # 모자라면 ETF 를 팔아 채운다
-                sell = min((amt - cash) / (1 - ETF_COST), etf)
+                sell = min((amt - cash) / (1 - cost), etf)
                 etf -= sell
-                cash += sell * (1 - ETF_COST)
+                cash += sell * (1 - cost)
             if cash < amt:
                 continue
             cash -= amt
@@ -76,10 +77,10 @@ def v2b_etf(g: Leg, days: pd.DatetimeIndex, idx_ret: np.ndarray, on: np.ndarray 
             open_.append([g.exit[k] if g.done[k] else pd.NaT, amt, float(g.ret[k]), g.code[k]])
         if on is not None:
             if on[i] and cash > 1:
-                etf += cash * (1 - ETF_COST)
+                etf += cash * (1 - cost)
                 cash = 0.0
             elif not on[i] and etf > 0:
-                cash += etf * (1 - ETF_COST)
+                cash += etf * (1 - cost)
                 etf = 0.0
         end = cash + etf + sum(x[1] for x in open_)
         out[i] = end / start - 1 if start > 0 else 0.0
@@ -201,6 +202,81 @@ def run(dataset: str = "kr", log=print) -> Path:
     out = config.DATA_DIR / "research"
     out.mkdir(parents=True, exist_ok=True)
     path = out / f"idle-test-{dt.datetime.now().strftime('%Y%m%d-%H%M')}.txt"
+    path.write_text(report)
+    log("")
+    log(report)
+    return path
+
+
+def run_ma(dataset: str = "kr", log=print) -> Path:
+    """노는 돈 코스피200 ETF 의 이동평균 기간·비용을 바꿔도 좋은지 (60일선이 운인지)."""
+    t0 = time.time()
+    log("데이터 읽는 중…")
+    panel = Panel.load(config.dataset_dir(dataset) / "prices.parquet")
+    if not indices_attach(panel, dataset):
+        raise SystemExit("지수 데이터가 없습니다. 먼저 index-update 를 실행하세요.")
+    breadth.attach(panel)
+    runner = Runner(panel, {"name": dataset, "markets": ["KOSPI", "KOSDAQ"], "currency": "KRW"})
+    log("v2b 거래 계산 중…")
+    g = Leg("v2b", runner, _family_spec(V2B, ["코스피", "코스닥"]), 0, DAILY)
+    days = pd.DatetimeIndex(np.unique(panel.dates))
+    days = days[days >= max(pd.Timestamp("2011-01-01"), pd.Timestamp(g.fill.min()))]
+    s = index_load("KOSPI")
+    k = s.reindex(s.index.union(days)).ffill().reindex(days)
+    ret = k.pct_change().fillna(0.0).to_numpy()
+    L = [f"노는 돈 코스피200 ETF · 이동평균·비용 바꿔 보기 · {dt.date.today()} · 데이터 ~{days[-1].date()} · {days[0].date()}~",
+         "v2b 지금 설정 + 신호 없을 때 현금을 코스피200(지수로 계산)에 · '○일선 위만' = 어제 종가가 이동평균 위일 때만 ETF",
+         "", f"  {'':<26} {'연':>7} {'최대 낙폭':>8} {'ETF':>5} {'바꿈/년':>7} {'산 것':>6}"
+         + "".join(f"{n[:10]:>13}" for n, _, _ in PERIODS[:-1])]
+
+    def row(label: str, r: pd.Series, share: float | None, n: int | None, flips: float | None) -> str:
+        eq = (1 + r).cumprod()
+        yrs = max((r.index[-1] - r.index[0]).days / 365.25, 0.5)
+        cagr = (eq.iloc[-1] ** (1 / yrs) - 1) * 100
+        mdd = float((eq / eq.cummax() - 1).min() * 100)
+        cells = []
+        for _, a, b in PERIODS[:-1]:
+            seg = r[(r.index >= a) & (r.index <= b)]
+            cells.append(f"{((1 + seg).prod() - 1) * 100:+.0f}%" if len(seg) else "-")
+        return (f"  {label:<26} {cagr:>+6.1f}% {mdd:>7.1f}% {'' if share is None else f'{share * 100:.0f}%':>5} "
+                f"{'' if flips is None else f'{flips:.1f}':>7} {'' if n is None else f'{n:,}':>6}" + "".join(f"{c:>13}" for c in cells))
+
+    yrs = max((days[-1] - days[0]).days / 365.25, 0.5)
+    base, _, n0 = v2b_etf(g, days, np.zeros(len(days)), None)
+    L.append(row("v2b 그대로 (현금)", base, 0.0, n0, 0.0))
+    for cost in (ETF_COST, 0.002):
+        L.append(f"  — ETF 사고팔 때 {cost * 100:.2f}%")
+        log(f"비용 {cost}…")
+        r, share, n = v2b_etf(g, days, ret, np.ones(len(days), bool), cost)
+        L.append(row("늘 보유", r, share, n, 0.0))
+        for ma in (20, 40, 60, 80, 100, 120, 150, 200):
+            on = (k > k.rolling(ma).mean()).shift(1, fill_value=False).to_numpy()
+            flips = float(np.abs(np.diff(on.astype(int))).sum()) / yrs
+            r, share, n = v2b_etf(g, days, ret, on, cost)
+            L.append(row(f"{ma}일선 위만", r, share, n, flips))
+        for ma, band in ((60, 0.02), (120, 0.02)):  # 들락날락 줄이기: 선보다 2% 위에서 사고 2% 아래에서 판다
+            m = k.rolling(ma).mean().to_numpy()
+            kv = k.to_numpy()
+            state = np.zeros(len(days), bool)
+            for i in range(1, len(days)):
+                prev = state[i - 1]
+                if np.isnan(m[i - 1]):
+                    state[i] = False
+                elif prev:
+                    state[i] = kv[i - 1] >= m[i - 1] * (1 - band)
+                else:
+                    state[i] = kv[i - 1] > m[i - 1] * (1 + band)
+            flips = float(np.abs(np.diff(state.astype(int))).sum()) / yrs
+            r, share, n = v2b_etf(g, days, ret, state, cost)
+            L.append(row(f"{ma}일선 ±{band * 100:.0f}% 띠", r, share, n, flips))
+    L += ["  바꿈/년 = ETF 를 넣었다 뺐다 한 횟수(한 해 평균) · 산 것 = v2b 종목 산 수",
+          "", "읽는 법: 60일선만 튀고 40·80·100일선이 v2b 그대로와 비슷하면 운. 여러 기간이 고르게 좋으면 진짜.",
+          "비용 0.20% 에서도 좋아야 실제 체결(호가 차이)을 견딤. 띠는 들락날락을 줄여 박스장 손해를 덜 수 있는지.",
+          f"소요 {round((time.time() - t0) / 60, 1)}분"]
+    report = "\n".join(L)
+    out = config.DATA_DIR / "research"
+    out.mkdir(parents=True, exist_ok=True)
+    path = out / f"idle-ma-{dt.datetime.now().strftime('%Y%m%d-%H%M')}.txt"
     path.write_text(report)
     log("")
     log(report)
