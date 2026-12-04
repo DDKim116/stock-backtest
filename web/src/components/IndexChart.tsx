@@ -1,10 +1,20 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { CandlestickSeries, createChart, type IChartApi, LineSeries, type Time } from "lightweight-charts";
+import {
+  CandlestickSeries,
+  createChart,
+  createSeriesMarkers,
+  type IChartApi,
+  type ISeriesApi,
+  type ISeriesMarkersPluginApi,
+  LineSeries,
+  type Time,
+} from "lightweight-charts";
 import { cachedApi } from "@/lib/api";
 import { pct, retClass } from "@/lib/format";
 import { sma } from "@/lib/indicators";
+import { PinGlow } from "./TradeChart";
 import { Explain } from "./ui/Info";
 
 interface Bar {
@@ -41,6 +51,18 @@ export default function IndexChart({ ixKey, name, color, bare = false }: { ixKey
   const [err, setErr] = useState<string | null>(null);
   const [span, setSpan] = useState(250);
   const [hover, setHover] = useState<Bar | null>(null);
+  const [pinned, setPinned] = useState<Bar | null>(null); // 누른 봉 (손을 떼도 유지)
+  const [pinKey, setPinKey] = useState(ixKey);
+  if (pinKey !== ixKey) {
+    setPinKey(ixKey);
+    setPinned(null);
+  }
+  const pinRef = useRef<{
+    candles: ISeriesApi<"Candlestick">;
+    markers: ISeriesMarkersPluginApi<Time>;
+    glow: PinGlow;
+    marked: Bar | null;
+  } | null>(null);
 
   useEffect(() => {
     let stop = false;
@@ -96,12 +118,45 @@ export default function IndexChart({ ixKey, name, color, bare = false }: { ixKey
     }
     const byT = new Map(bars.map((b) => [b.t, b]));
     chart.subscribeCrosshairMove((p) => setHover(p.time ? (byT.get(String(p.time)) ?? null) : null));
+    chart.subscribeClick((p) => {
+      if (p.time) setPinned(byT.get(String(p.time)) ?? null);
+    });
+    const glow = new PinGlow();
+    candles.attachPrimitive(glow);
+    pinRef.current = { candles, markers: createSeriesMarkers(candles, []), glow, marked: null };
     chartRef.current = chart;
     return () => {
       chartRef.current = null;
+      pinRef.current = null;
       chart.remove();
     };
   }, [bars]);
+
+  // 누른 봉: 테두리·꼬리를 그 지수 색(코스피 꿀색 · 코스닥 연보라 …)으로, 봉 뒤에 은은한 빛, 저가 밑 ▲ (세로줄 없음)
+  useEffect(() => {
+    const pr = pinRef.current;
+    if (!pr || !bars) return;
+    const c = color.startsWith("var(") ? cssVar(color.slice(4, -1)) : color;
+    if (pr.marked) {
+      const m = pr.marked;
+      try {
+        pr.candles.update({ time: m.t as Time, open: m.o, high: m.h, low: m.l, close: m.c }, true);
+      } catch {}
+      pr.marked = null;
+    }
+    const b = pinned ? bars.find((x) => x.t === pinned.t) : undefined;
+    if (!b) {
+      pr.glow.set(null, c);
+      pr.markers.setMarkers([]);
+      return;
+    }
+    try {
+      pr.candles.update({ time: b.t as Time, open: b.o, high: b.h, low: b.l, close: b.c, borderColor: c, wickColor: c }, true);
+      pr.marked = b;
+    } catch {}
+    pr.glow.set({ time: b.t as Time, high: b.h, low: b.l }, c);
+    pr.markers.setMarkers([{ time: b.t as Time, position: "belowBar", shape: "arrowUp", color: c, text: "" }]);
+  }, [pinned, bars, color]);
 
   useEffect(() => {
     const chart = chartRef.current;
@@ -112,7 +167,7 @@ export default function IndexChart({ ixKey, name, color, bare = false }: { ixKey
   }, [span, bars]);
 
   const last = bars?.[bars.length - 1];
-  const shown = hover ?? last;
+  const shown = hover ?? pinned ?? last;
   const i = shown && bars ? bars.indexOf(shown) : -1;
   const prev = i > 0 && bars ? bars[i - 1].c : null;
   const chg = shown && prev ? (shown.c / prev - 1) * 100 : null;
@@ -128,6 +183,11 @@ export default function IndexChart({ ixKey, name, color, bare = false }: { ixKey
           <span className="tabular text-xs text-muted">
             {shown.t} · 시 {num(shown.o)} · 고 {num(shown.h)} · 저 {num(shown.l)} · 종{" "}
             <span className="text-foreground">{num(shown.c)}</span> <span className={retClass(chg)}>{pct(chg, 2, true)}</span>
+            {pinned && pinned.t === shown.t && !hover && (
+              <button type="button" onClick={() => setPinned(null)} aria-label="누른 봉 표시 지우기" className="ml-1.5 text-faint hover:text-foreground">
+                📌 ✕
+              </button>
+            )}
           </span>
         )}
       </div>
@@ -153,7 +213,16 @@ export default function IndexChart({ ixKey, name, color, bare = false }: { ixKey
       </div>
       {err && <p className="text-sm text-critical">⚠ {err}</p>}
       {!bars && !err && <p className="text-sm text-muted">불러오는 중…</p>}
-      <div ref={box} className="h-72 w-full fold:h-80" />
+      {/* 차트 테두리: 그 지수 색으로 은은하게 빛남 (봉을 누르면 조금 더 밝게) */}
+      <div
+        className="rounded-xl border p-1 motion-safe:transition-shadow motion-safe:duration-300"
+        style={{
+          borderColor: `color-mix(in srgb, ${color} 45%, transparent)`,
+          boxShadow: `0 0 ${pinned ? 18 : 12}px color-mix(in srgb, ${color} ${pinned ? 38 : 24}%, transparent)`,
+        }}
+      >
+        <div ref={box} className="h-72 w-full fold:h-80" />
+      </div>
       <Explain label="자료">
         <p className="text-[11px] text-faint">종가는 연도별 분석과 같은 값, 시가·고가·저가는 야후 일봉. 오늘 봉은 장 마감 뒤 저녁에 더해집니다.</p>
       </Explain>

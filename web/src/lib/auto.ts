@@ -231,3 +231,12 @@ export function heldDays(entry: string, todayStr: string): number {
   }
   return n;
 }
+
+
+/** 전략 이름 → 화면 색 토큰 (라이트·다크 모두 읽히는 글자색). 중간값 = 라임, v2b(급락 반등) = 연보라, 나머지 = 꿀색. */
+export function strategyTone(name?: string | null): string {
+  const n = name ?? "";
+  if (n.includes("중간값")) return "--mid";
+  if (n.includes("v2b") || n.includes("급락 반등")) return "--on-lav";
+  return "--accent";
+}

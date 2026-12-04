@@ -119,7 +119,7 @@ function kstClock(): { date: string; hm: string; wd: number } {
 type BitmapTarget = {
   useBitmapCoordinateSpace: (cb: (s: { context: CanvasRenderingContext2D; horizontalPixelRatio: number; verticalPixelRatio: number }) => void) => void;
 };
-class PinGlow implements ISeriesPrimitive<Time> {
+export class PinGlow implements ISeriesPrimitive<Time> {
   private chart: IChartApi | null = null;
   private series: ISeriesApi<"Candlestick"> | null = null;
   private request: (() => void) | null = null;

@@ -51,7 +51,9 @@ export default function ScanResults({
   onBacktest,
   onRecord,
   onFlash,
+  tone = "--accent",
 }: {
+  tone?: string; // 전략 색 토큰 (중간값 --mid · v2b --on-lav · 기본 꿀색)
   r: ScanResult;
   onBacktest: () => void;
   onRecord: (row: ScanRow) => void;
@@ -71,6 +73,8 @@ export default function ScanResults({
   }, [r.rows]);
   const rows = filter === "all" ? r.rows : r.rows.filter((x) => x.kind === filter);
   const entry = r.spec.entry;
+  const toneText = { color: `var(${tone})` };
+  const toneChip = { color: `var(${tone})`, background: `color-mix(in srgb, var(${tone}) 18%, transparent)` };
 
   return (
     <div className="space-y-3">
@@ -98,7 +102,8 @@ export default function ScanResults({
             key={f.key}
             type="button"
             onClick={() => setFilter(f.key)}
-            className={`shrink-0 rounded-full border px-2.5 py-1 ${filter === f.key ? "border-accent text-accent" : "border-border text-muted"}`}
+            className={`shrink-0 rounded-full border px-2.5 py-1 ${filter === f.key ? "" : "border-border text-muted"}`}
+            style={filter === f.key ? { ...toneText, borderColor: `var(${tone})` } : undefined}
           >
             {f.label} {counts[f.key] ?? 0}
           </button>
@@ -126,7 +131,12 @@ export default function ScanResults({
                     {x.name} <span className="text-xs font-normal text-faint">{x.code}</span>
                   </div>
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted">
-                    <span className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${KIND_STYLE[x.kind]}`}>{x.status}</span>
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${x.kind === "pending" || x.kind === "holding" ? "" : KIND_STYLE[x.kind]}`}
+                      style={x.kind === "pending" || x.kind === "holding" ? toneChip : undefined}
+                    >
+                      {x.status}
+                    </span>
                     <span className="tabular">신호 {x.signal_date.slice(5)}</span>
                     <span className="tabular">대금 {bigMoney(x.value, cur)}</span>
                   </div>
@@ -159,7 +169,8 @@ export default function ScanResults({
                 <button
                   type="button"
                   onClick={() => setPaperRow(x)}
-                  className="flex-1 px-3 text-accent"
+                  className="flex-1 px-3"
+                  style={toneText}
                   aria-label={`${x.name} 모의투자로 담기`}
                 >
                   모의

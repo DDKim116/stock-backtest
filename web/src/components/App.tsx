@@ -1,5 +1,6 @@
 "use client";
 
+import { strategyTone } from "@/lib/auto";
 import { useCallback, useEffect, useState } from "react";
 import { api, ApiError, apiUrl, setApiUrl, setToken } from "@/lib/api";
 import { pct } from "@/lib/format";
@@ -93,7 +94,15 @@ function fitToDataset(s: Spec, d: DatasetInfo): Spec {
 // 저장한 전략을 불러와 돌린 결과면 제목 옆에 전략 이름
 function StrategyTag({ name }: { name?: string }) {
   if (!name) return null;
-  return <span className="rounded-md bg-accent-soft px-2 py-0.5 text-sm font-semibold text-accent">{name}</span>;
+  const t = strategyTone(name);
+  return (
+    <span
+      className="rounded-md px-2 py-0.5 text-sm font-semibold"
+      style={{ color: `var(${t})`, background: `color-mix(in srgb, var(${t}) 16%, transparent)` }}
+    >
+      {name}
+    </span>
+  );
 }
 
 export default function App() {
@@ -430,6 +439,7 @@ export default function App() {
               </h2>
               <ScanResults
                 r={scan}
+                tone={strategyTone(scan.spec.name)}
                 onBacktest={() => run(scan.spec)}
                 onFlash={flash}
                 onRecord={async (row) => {

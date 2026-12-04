@@ -65,6 +65,15 @@ from .. import config, krx_status
 from . import build, indices, kiwoom_kr, krx, krx_web, synthetic, us, yahoo_kr
 
 
+
+def _ohlc(keys: list[str]) -> None:
+    """시장 탭 지수 차트용 일봉(시가·고가·저가)을 야후에서 다시 받는다. 실패해도 넘어간다
+    (예전엔 index-update 때만 받아, 최근 며칠이 종가만 있는 납작한 봉으로 보였음)."""
+    try:
+        indices.update_ohlc(keys=keys)
+    except Exception as e:  # noqa: BLE001
+        print(f"지수 일봉 갱신 실패: {e}")
+
 def main(argv: list[str] | None = None) -> None:
     # tee·로그 파일로 보낼 때도 진행 상황이 바로 보이게
     sys.stdout.reconfigure(line_buffering=True)
@@ -202,6 +211,7 @@ def main(argv: list[str] | None = None) -> None:
             indices.update_kr(config.KRX_API_KEY)
         except Exception as e:  # noqa: BLE001 — 지수는 실패해도 종목 갱신에는 영향 없음
             print(f"한국 지수: {e}")
+        _ohlc(["KOSPI", "KOSDAQ"])
         from .. import pulse
         pulse.update_fear()  # VIX·VKOSPI (실패해도 넘어감)
         from . import ecos
@@ -224,6 +234,7 @@ def main(argv: list[str] | None = None) -> None:
             indices.update_us()
         except Exception as e:  # noqa: BLE001
             print(f"미국 지수 갱신 실패: {e}")
+        _ohlc(["SP500", "NASDAQ"])
         from .. import pulse
         pulse.update_fear()
         try:
@@ -370,6 +381,7 @@ def main(argv: list[str] | None = None) -> None:
     elif a.cmd == "kr-evening":
         root = config.dataset_dir("kr")
         today = dt.date.today()
+        _ohlc(["KOSPI", "KOSDAQ"])  # 시장 탭 지수 차트의 시가·고가·저가 (매번, 가볍다)
         if kiwoom_kr.today_src(root, today) in ("official", "kiwoom"):
             print(f"{today} 이미 {'공식' if kiwoom_kr.today_src(root, today) == 'official' else '키움'} 자료가 있어 건너뜁니다")
             return
