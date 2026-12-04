@@ -335,7 +335,13 @@ export default function Today({
           {auto && !auto.key_saved && <p className="text-xs text-warning">설정 → 키움 연결에 키를 넣으면 실시간 값이 보입니다.</p>}
 
           {/* 실전 주문이 시작되고 실전 일별 기록이 생기면, 따로 그래프를 두지 않고 이 손익 그래프에 실전 선을 겹친다 */}
-          {auto && (
+          {auto && selAcct === "real" && (
+            <div className={`rounded-xl border border-border bg-card p-4 ${selGlow}`} style={selStyle}>
+              <h3 className="font-bold">손익 그래프 · 실전</h3>
+              <p className="mt-1 text-sm text-muted">실전 매매 기록이 아직 없어요. 실전 주문을 시작하면 여기에 실전 손익이 나와요.</p>
+            </div>
+          )}
+          {auto && selAcct !== "real" && (
             <div className={`rounded-xl ${selGlow}`} style={selStyle}>
             <PnlChart
               assets={acct?.balance.assets ?? null}
@@ -471,10 +477,18 @@ export default function Today({
             <span className="tabular whitespace-nowrap text-[11px] text-muted">09:00–15:20</span>
           </button>
 
-          {(closed.length > 0 || newsCount > 0) && (
+          {selAcct === "real" && (
+            <section className="space-y-1.5">
+              <div className="px-1 text-xs text-muted">최근 청산 · 실전</div>
+              <p className={`rounded-2xl border border-border bg-card px-4 py-3 text-sm text-muted ${selGlow}`} style={selStyle}>
+                실전 청산 기록이 아직 없어요 (실전 주문 시작 전)
+              </p>
+            </section>
+          )}
+          {selAcct !== "real" && (closed.length > 0 || newsCount > 0) && (
             <section className="space-y-1.5">
               <div className="flex justify-between px-1 text-xs text-muted">
-                <span>최근 청산</span>
+                <span>최근 청산{selAcct === "mock" ? " · 모의" : ""}</span>
                 {newsCount > 0 && (
                   <button type="button" onClick={() => onGo("paper")} className="text-accent">
                     모투 소식 {newsCount}
