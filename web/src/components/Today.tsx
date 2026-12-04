@@ -756,20 +756,35 @@ function MarketCard({
         </div>
         {/* 노는 돈 ETF(코스피200): 누르면 차트 (뒤집기 영역 밖) · ⓘ 에 사고파는 기준 */}
         <div className="mt-2 flex items-center gap-1">
-        <button
-          type="button"
-          onClick={onEtf}
-          className="tabular flex min-w-0 flex-1 items-center gap-2 rounded-xl border px-3 py-2 text-left"
-          style={{ borderColor: "color-mix(in srgb, var(--ix-1) 45%, transparent)" }}
-          aria-label={`${etf.name} 차트 보기`}
-        >
-          <span className="h-2.5 w-2.5 shrink-0 rounded-sm" style={{ background: "var(--ix-1)" }} />
-          <span className="min-w-0 flex-1 truncate text-sm font-medium">{etf.name}</span>
-          {etf.on != null && <span className="whitespace-nowrap text-[11px] text-muted">{etf.on ? "ETF 들기 구간" : "현금 구간"}</span>}
-          <span className="whitespace-nowrap text-sm font-semibold">{etf.q?.price != null ? etf.q.price.toLocaleString("ko-KR") : "–"}</span>
-          <span className={`whitespace-nowrap text-xs ${retClass(etf.q?.change_pct ?? null)}`}>{etf.q?.change_pct != null ? pct(etf.q.change_pct, 2, true) : ""}</span>
-          <span className="text-faint" aria-hidden>›</span>
-        </button>
+        {(() => {
+          const c = etf.q?.change_pct ?? null;
+          // 오르면 붉은 계열, 내리면 푸른 계열 바탕 (코스피·코스닥 칸처럼 크게) · 글자로도 +/− 표시
+          const tint = c == null || c === 0 ? undefined : `color-mix(in srgb, var(${c > 0 ? "--up" : "--down"}) 14%, transparent)`;
+          return (
+            <button
+              type="button"
+              onClick={onEtf}
+              className={`tabular flex min-w-0 flex-1 items-center gap-3 rounded-xl px-3 py-2 text-left ${tint ? "" : "bg-sky-soft"}`}
+              style={tint ? { background: tint } : undefined}
+              aria-label={`${etf.name} 차트 보기`}
+            >
+              <span className="flex min-w-0 flex-1 flex-col">
+                <span className="flex items-center gap-1.5 text-[11px] text-on-sky">
+                  <span className="h-2 w-2 shrink-0 rounded-sm" style={{ background: "var(--ix-1)" }} />
+                  <span className="truncate">
+                    {etf.name}
+                    {etf.on != null ? ` · ${etf.on ? "ETF 들기 구간" : "현금 구간"}` : ""}
+                  </span>
+                </span>
+                <span className="truncate text-[11px] text-muted">{etf.q?.price != null ? `${etf.q.price.toLocaleString("ko-KR")}원` : "–"}</span>
+              </span>
+              <b className={`whitespace-nowrap text-base ${retClass(c)}`}>{c != null ? pct(c, 2, true) : "–"}</b>
+              <span className="text-faint" aria-hidden>
+                ›
+              </span>
+            </button>
+          );
+        })()}
         <InfoButton label="노는 돈 ETF 기준" />
         </div>
         <Explain label="노는 돈 ETF 기준">
