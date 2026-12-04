@@ -1851,8 +1851,14 @@ def live_quote(codes: str):
 def live_index():
     from ..broker import kiwoom
 
+    from ..autotrade import is_trading_day
+
     mode = _live_mode()
-    return _live_call(lambda: _live("index", 15, lambda: kiwoom.index_quotes(mode)))
+    q = _live_call(lambda: _live("index", 15, lambda: kiwoom.index_quotes(mode)))
+    # 오늘 봉을 붙일 날짜: 장이 서는 날 09:00 이후만 (주말·휴장일·장 전에는 None → 화면이 봉을 붙이지 않음)
+    now = _kst_now().replace(tzinfo=None)
+    day = now.date().isoformat() if is_trading_day(now.date()) and now.time() >= dt.time(9, 0) else None
+    return {k: {**v, "day": day} for k, v in q.items()}
 
 
 @app.get("/api/live/minute", dependencies=[Depends(auth)])

@@ -390,3 +390,26 @@ def test_live_global_concurrent_slow_is_coalesced(client, monkeypatch):
     assert it["DOW"]["stale"] and it["DOW"]["price"] is None and not it["SP500"]["stale"]
     lg._last.clear()
     app_mod._live_cache.pop("global", None)
+
+
+def test_live_global_day_bar_fields():
+    from sbt import live_global as lg
+
+    class R:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"chart": {"result": [{"meta": {"regularMarketPrice": 6010.0, "chartPreviousClose": 6000.0,
+                                                    "regularMarketTime": 1764795600, "gmtoffset": -18000,
+                                                    "regularMarketDayHigh": 6030.0, "regularMarketDayLow": 5990.0},
+                                           "indicators": {"quote": [{"open": [None, 6002.0, 6005.0], "high": [6020.0, None, 6025.0],
+                                                                     "low": [5995.0, 5992.0, None]}]}}]}}
+
+    class S:
+        def get(self, *a, **k):
+            return R()
+
+    v = lg._one(S(), "^GSPC", 1.0)
+    assert v["open"] == 6002.0 and v["high"] == 6030.0 and v["low"] == 5990.0
+    assert v["day"] == "2025-12-03"  # 1764795600 = 2025-12-03 21:00 UTC → 뉴욕 16:00

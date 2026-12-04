@@ -34,14 +34,33 @@ def _one(sess: requests.Session, sym: str, mult: float) -> dict:
     r = sess.get(CHART.format(sym=sym), params={"range": "1d", "interval": "5m"}, timeout=PER_TIMEOUT,
                  headers={"User-Agent": "Mozilla/5.0"})
     r.raise_for_status()
-    meta = r.json()["chart"]["result"][0]["meta"]
+    res = r.json()["chart"]["result"][0]
+    meta = res["meta"]
     price = float(meta["regularMarketPrice"]) * mult
     prev = meta.get("chartPreviousClose") or meta.get("previousClose")
     prev = float(prev) * mult if prev else None
     t = meta.get("regularMarketTime")
     at = dt.datetime.fromtimestamp(int(t), KST).isoformat(timespec="minutes") if t else None
+    # 그날 시가·고가·저가 (5분봉에서) · 거래소 기준 날짜 — 시장 탭 지수 차트의 '오늘 봉'
+    o = h = lo = None
+    try:
+        qd = (res.get("indicators") or {}).get("quote", [{}])[0]
+        opens = [x for x in qd.get("open") or [] if x is not None]
+        highs = [x for x in qd.get("high") or [] if x is not None]
+        lows = [x for x in qd.get("low") or [] if x is not None]
+        o = opens[0] * mult if opens else None
+        h = max(highs) * mult if highs else None
+        lo = min(lows) * mult if lows else None
+    except (TypeError, ValueError, IndexError, KeyError):
+        pass
+    h = max(x for x in (h, meta.get("regularMarketDayHigh") and meta["regularMarketDayHigh"] * mult, price) if x)
+    lo = min(x for x in (lo, meta.get("regularMarketDayLow") and meta["regularMarketDayLow"] * mult, price) if x)
+    off = meta.get("gmtoffset")
+    day = dt.datetime.fromtimestamp(int(t) + int(off), dt.timezone.utc).date().isoformat() if t and off is not None else None
+    rd = lambda x: round(x, 2) if x else None  # noqa: E731
     return {"price": round(price, 2), "prev": round(prev, 2) if prev else None,
-            "change_pct": round((price / prev - 1) * 100, 2) if prev else None, "at": at}
+            "change_pct": round((price / prev - 1) * 100, 2) if prev else None, "at": at,
+            "open": rd(o), "high": rd(h), "low": rd(lo), "day": day}
 
 
 def fetch(sess: requests.Session | None = None) -> dict:

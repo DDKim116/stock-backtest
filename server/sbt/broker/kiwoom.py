@@ -394,8 +394,9 @@ def index_quotes(mode: str) -> dict[str, dict]:
         d = call(mode, "/api/dostk/sect", "ka20001", {"mrkt_tp": mk, "inds_cd": cd})
         v = num(d.get("cur_prc"))
         if v:
+            a = lambda k: abs(num(d.get(k)) or 0) or None  # noqa: E731 — 시가·고가·저가 (칸이 없으면 None)
             out[key] = {"price": abs(v), "change": num(d.get("pred_pre")), "change_pct": num(d.get("flu_rt")),
-                        "time": d.get("inds_cur_prc_tm")}
+                        "time": d.get("inds_cur_prc_tm"), "open": a("open_pric"), "high": a("high_pric"), "low": a("low_pric")}
     return out
 
 

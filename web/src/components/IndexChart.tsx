@@ -11,7 +11,7 @@ import {
   LineSeries,
   type Time,
 } from "lightweight-charts";
-import { cachedApi } from "@/lib/api";
+import { api, cachedApi } from "@/lib/api";
 import { pct, retClass } from "@/lib/format";
 import { sma } from "@/lib/indicators";
 import { PinGlow } from "./TradeChart";
@@ -80,6 +80,57 @@ export default function IndexChart({ ixKey, name, color, bare = false }: { ixKey
 
   const bars = data?.key === ixKey ? data.bars : null;
 
+  // 오늘 봉 (장중 실시간): 국내는 키움 업종현재가 20초마다, 미국은 야후 1분마다. 서버가 준 날짜(day)가 마지막 일봉보다 뒤일 때만 붙인다
+  const [live, setLive] = useState<(Bar & { key: string; at: string }) | null>(null);
+  const lastT = bars?.[bars.length - 1]?.t;
+  useEffect(() => {
+    if (!lastT) return;
+    const kr = ixKey === "KOSPI" || ixKey === "KOSDAQ";
+    const us = ixKey === "SP500" || ixKey === "NASDAQ";
+    if (!kr && !us) return;
+    let stop = false;
+    type Q = { price: number | null; open?: number | null; high?: number | null; low?: number | null; day?: string | null; at?: string | null; time?: string | null };
+    const pull = async () => {
+      try {
+        const q: Q | undefined = kr
+          ? (await api<Record<string, Q>>("/api/live/index"))[ixKey]
+          : (await api<{ items: Record<string, Q> }>("/api/live/global")).items[ixKey];
+        if (stop || !q || !q.price || !q.day || q.day <= lastT) return false;
+        const c = q.price;
+        setLive((prev) => {
+          const same = prev && prev.key === ixKey && prev.t === q.day;
+          const o = q.open ?? (same ? prev.o : c);
+          return {
+            key: ixKey,
+            t: q.day!,
+            o,
+            h: Math.max(q.high ?? c, c, o, same ? prev.h : c),
+            l: Math.min(q.low ?? c, c, o, same ? prev.l : c),
+            c,
+            at: new Date().toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
+          };
+        });
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    let timer: ReturnType<typeof setInterval> | null = null;
+    pull().then((ok) => {
+      if (!stop && ok) timer = setInterval(pull, kr ? 20_000 : 60_000); // 장중일 때만 계속 (주말·장 전에는 한 번 묻고 끝)
+    });
+    return () => {
+      stop = true;
+      if (timer) clearInterval(timer);
+    };
+  }, [ixKey, lastT]);
+  const liveBar = live && live.key === ixKey && lastT && live.t > lastT ? live : null;
+  const allBars = bars && liveBar ? [...bars, liveBar] : bars;
+  const allRef = useRef<Bar[] | null>(null);
+  useEffect(() => {
+    allRef.current = allBars;
+  });
+
   useEffect(() => {
     if (!bars || !bars.length || !box.current) return;
     const up = cssVar("--up");
@@ -116,10 +167,10 @@ export default function IndexChart({ ixKey, name, color, bare = false }: { ixKey
       });
       s.setData(bars.map((b, i) => (v[i] == null ? { time: b.t as Time } : { time: b.t as Time, value: v[i] as number })));
     }
-    const byT = new Map(bars.map((b) => [b.t, b]));
-    chart.subscribeCrosshairMove((p) => setHover(p.time ? (byT.get(String(p.time)) ?? null) : null));
+    const find = (t: unknown) => (allRef.current ?? bars).find((b) => b.t === String(t)) ?? null;
+    chart.subscribeCrosshairMove((p) => setHover(p.time ? find(p.time) : null));
     chart.subscribeClick((p) => {
-      if (p.time) setPinned(byT.get(String(p.time)) ?? null);
+      if (p.time) setPinned(find(p.time));
     });
     const glow = new PinGlow();
     candles.attachPrimitive(glow);
@@ -131,6 +182,15 @@ export default function IndexChart({ ixKey, name, color, bare = false }: { ixKey
       chart.remove();
     };
   }, [bars]);
+
+  // 오늘 봉을 차트에 (마지막 봉만 갈아 끼움 — 차트를 새로 만들지 않음)
+  useEffect(() => {
+    const pr = pinRef.current;
+    if (!pr || !liveBar) return;
+    try {
+      pr.candles.update({ time: liveBar.t as Time, open: liveBar.o, high: liveBar.h, low: liveBar.l, close: liveBar.c });
+    } catch {}
+  }, [liveBar, bars]);
 
   // 누른 봉: 테두리·꼬리를 그 지수 색(코스피 꿀색 · 코스닥 연보라 …)으로, 봉 뒤에 은은한 빛, 저가 밑 ▲ (세로줄 없음)
   useEffect(() => {
@@ -144,7 +204,7 @@ export default function IndexChart({ ixKey, name, color, bare = false }: { ixKey
       } catch {}
       pr.marked = null;
     }
-    const b = pinned ? bars.find((x) => x.t === pinned.t) : undefined;
+    const b = pinned ? (allBars ?? bars).find((x) => x.t === pinned.t) : undefined;
     if (!b) {
       pr.glow.set(null, c);
       pr.markers.setMarkers([]);
@@ -156,7 +216,8 @@ export default function IndexChart({ ixKey, name, color, bare = false }: { ixKey
     } catch {}
     pr.glow.set({ time: b.t as Time, high: b.h, low: b.l }, c);
     pr.markers.setMarkers([{ time: b.t as Time, position: "belowBar", shape: "arrowUp", color: c, text: "" }]);
-  }, [pinned, bars, color]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- allBars 는 bars·liveBar 에서 나옴
+  }, [pinned, bars, liveBar, color]);
 
   useEffect(() => {
     const chart = chartRef.current;
@@ -166,10 +227,10 @@ export default function IndexChart({ ixKey, name, color, bare = false }: { ixKey
     else chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, right - span), to: right + 1 });
   }, [span, bars]);
 
-  const last = bars?.[bars.length - 1];
+  const last = allBars?.[allBars.length - 1];
   const shown = hover ?? pinned ?? last;
-  const i = shown && bars ? bars.indexOf(shown) : -1;
-  const prev = i > 0 && bars ? bars[i - 1].c : null;
+  const i = shown && allBars ? allBars.findIndex((b) => b.t === shown.t) : -1;
+  const prev = i > 0 && allBars ? allBars[i - 1].c : null;
   const chg = shown && prev ? (shown.c / prev - 1) * 100 : null;
 
   return (
@@ -178,6 +239,7 @@ export default function IndexChart({ ixKey, name, color, bare = false }: { ixKey
         <h3 className="flex items-center gap-1.5 font-semibold">
           <span className="inline-block h-2.5 w-2.5 rounded-sm" style={{ background: color }} />
           {name} 일봉
+          {liveBar && <span className="text-[11px] font-normal text-accent">● 실시간 {live?.at}</span>}
         </h3>
         {shown && (
           <span className="tabular text-xs text-muted">
@@ -224,7 +286,7 @@ export default function IndexChart({ ixKey, name, color, bare = false }: { ixKey
         <div ref={box} className="h-72 w-full fold:h-80" />
       </div>
       <Explain label="자료">
-        <p className="text-[11px] text-faint">종가는 연도별 분석과 같은 값, 시가·고가·저가는 야후 일봉. 오늘 봉은 장 마감 뒤 저녁에 더해집니다.</p>
+        <p className="text-[11px] text-faint">종가는 연도별 분석과 같은 값, 시가·고가·저가는 야후 일봉. 장중에는 오늘 봉을 실시간으로 그려요 (국내: 키움 20초마다 · 미국: 야후 1분마다, 지연될 수 있음). 장 마감 뒤 공식 값으로 바뀝니다.</p>
       </Explain>
     </section>
   );
