@@ -39,7 +39,8 @@ export function signalText(e: EtfView): string {
   if (s.on == null) return s.why ?? "신호 모름";
   return `코스피 ${num(s.close)} · ${s.ma_days ?? e.conf.entry_ma}일선 ${num(s.ma)} (${sg(s.gap)}) · ${s.exit_days ?? e.conf.exit_ma}일선 ${num(s.ma_exit)} (${sg(s.gap_exit)}) · ${md(s.basis)} 종가${s.kept ? " · 두 선 사이라 그대로" : ""}`;
 }
-const ruleText = (c: { entry_ma: number; exit_ma: number }) => `${c.entry_ma}일선 위에서 사고, ${c.exit_ma}일선 아래로 내려오면 팔아요`;
+const ruleText = (c: { entry_ma: number; exit_ma: number }) =>
+  `${c.entry_ma}일선·${c.exit_ma}일선 둘 다 위면 사고, 둘 중 높은 선 아래로 내려오면 팔아요 (정배열이면 ${c.exit_ma}일선, 역배열이면 ${c.entry_ma}일선)`;
 
 const STATUS: Record<string, string> = {
   sending: "보내는 중",
@@ -163,7 +164,7 @@ export function EtfSettings({ e, busy, onSave }: { e: EtfView; busy: boolean; on
               돈이 필요하면 ETF 를 필요한 만큼 팔아서 먼저 삽니다.
             </p>
             <p className="text-faint">
-              백테스트(research32 idle-exit): 100일선만 쓸 때보다 연 22.7% → 23.9%, 최대 낙폭 −31% → −21%.
+              백테스트(research32 idle-exit, 규칙 A2): v2b 혼자 연 17.2% · 낙폭 −18.6% → ETF 더하면 연 24.2% · 낙폭 −19.5% · 한 번 들고 판 것 중 최악 −4%.
             </p>
             <p className="text-faint">
               하루 흐름: 08:30 장전 시간외 종가로 모자란 만큼 팜 → 안 되면 08:50 시초가로 팔고 체결 확인 뒤 v2b 매수 · 15:10 남는 현금으로 삼 · OFF 로 바뀐 날은 아침에 전부

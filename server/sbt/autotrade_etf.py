@@ -44,7 +44,7 @@ def etf_norm(stored: dict | None) -> dict:
 
 def hysteresis_state(s, entry_ma: int, exit_ma: int) -> tuple[bool, float, float, float]:
     """지수 종가 이력(마지막 = 어제) → (오늘 ETF 상태, 어제 종가, entry_ma 평균, exit_ma 평균).
-    research32._state(rule="ma100_40") 와 같은 방식으로 처음부터 끝까지 굴린다 — 저장한 상태에 기대지 않아 재시작·끊김에 안전."""
+    research32._state(rule="ma100_40_hi") 와 같은 방식으로 처음부터 끝까지 굴린다 — 저장한 상태에 기대지 않아 재시작·끊김에 안전."""
     import numpy as np
 
     kv = s.to_numpy(dtype=float)
@@ -57,7 +57,7 @@ def hysteresis_state(s, entry_ma: int, exit_ma: int) -> tuple[bool, float, float
         c = kv[j]
         if not w and c > m_in[j] and c > m_out[j]:
             w = True
-        elif w and c < m_out[j]:
+        elif w and c < max(m_in[j], m_out[j]):  # 두 선 중 높은 쪽 아래면 판다 (정배열 = 40일선, 역배열 = 100일선)
             w = False
     return w, float(kv[-1]), float(m_in[-1]), float(m_out[-1])
 

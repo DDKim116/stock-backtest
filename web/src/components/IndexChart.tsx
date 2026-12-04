@@ -38,7 +38,7 @@ const MAS: [number, string][] = [
   [120, "--ma-120"],
 ];
 
-// 코스피 차트에만: 노는 돈 ETF 의 기준선 (100일선 위에서 사고, 40일선 아래면 팜) — 굵고 눈에 띄게
+// 코스피 차트에만: 노는 돈 ETF 의 기준선 (두 선 다 위면 사고, 둘 중 높은 선 아래면 팜) — 굵고 눈에 띄게
 const SIG: [number, string, number][] = [
   [100, "--sig-100", 2.5],
   [40, "--sig-40", 2],
@@ -278,7 +278,7 @@ export default function IndexChart({ ixKey, name, color, bare = false }: { ixKey
             ([n, c, w]) => (
               <span key={n} className={`flex items-center gap-1 ${w > 1 ? "font-semibold" : ""}`} style={w > 1 ? { color: `var(${c})` } : undefined}>
                 <span className="inline-block w-3 rounded" style={{ background: `var(${c})`, height: w > 1 ? 3 : 2 }} />
-                {n}일{w > 1 ? (n === 100 ? " 사는 선" : " 파는 선") : ""}
+                {n}일{w > 1 ? " ETF 기준" : ""}
               </span>
             ),
           )}

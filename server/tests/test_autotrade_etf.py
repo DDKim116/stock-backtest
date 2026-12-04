@@ -543,10 +543,10 @@ def test_rule_a_hysteresis(eenv):
     base = [(2000, 2600, 200)]  # 꾸준히 올라 100·40일선 위 → ON
     s1 = _path(*base)
     assert _sig(a, s1)["on"] is True
-    # 내렸다가 100일선 위로 튀어 ON → 다시 100일선 아래로 빠졌지만 40일선 위 → 그래도 ON (유지)
+    # 역배열(40일선 < 100일선)에서 100일선 위로 튀어 ON → 다시 100일선 아래로 빠지면 40일선 위라도 OFF (규칙 A2)
     s2 = _path((2000, 2600, 150), (2600, 2200, 80), (2200, 2550, 8), (2550, 2400, 3))
     g = _sig(a, s2)
-    assert g["ma_exit"] < g["close"] < g["ma"] and g["on"] is True and g["kept"]
+    assert g["ma_exit"] < g["close"] < g["ma"] and g["on"] is False
     # 40일선 아래로 → OFF
     s3 = _path(*base, (2600, 2350, 10))
     g = _sig(a, s3)
@@ -562,13 +562,13 @@ def test_rule_a_hysteresis(eenv):
 
 
 def test_rule_a_matches_research32_state(eenv):
-    """같은 지수 이력으로 research32._state('ma100_40') 와 매일 같은 상태."""
+    """같은 지수 이력으로 research32._state('ma100_40_hi') (규칙 A2) 와 매일 같은 상태."""
     from sbt import research32
     from sbt.autotrade_etf import hysteresis_state
 
     rng = np.random.default_rng(7)
     k = pd.Series(2500 * np.exp(np.cumsum(rng.normal(0.0003, 0.012, 900))), index=pd.bdate_range(end="2026-10-23", periods=900))
-    ref = research32._state(k, "ma100_40")  # ref[i] = k[i-1] 까지 보고 정한 i 일 상태
+    ref = research32._state(k, "ma100_40_hi")  # ref[i] = k[i-1] 까지 보고 정한 i 일 상태
     flips = 0
     for i in range(101, len(k)):
         on = hysteresis_state(k.iloc[:i], 100, 40)[0]
