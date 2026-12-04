@@ -59,7 +59,7 @@ const GROUPS = [
   { key: "us", name: "미국" },
 ];
 // 지수 색 (보라·주황: 상승 빨강/하락 파랑과 겹치지 않게). 첫째 지수 = 1번, 둘째 = 2번
-const SERIES = ["var(--series-1)", "var(--series-2)"];
+const SERIES = ["var(--ix-1)", "var(--ix-2)"]; // 코스피·S&P 500 = 꿀색(실전과 같은 색) · 코스닥·나스닥 = 연보라
 const MONTHS = ["1월", "2월", "3월", "4월", "5월", "6월", "7월", "8월", "9월", "10월", "11월", "12월"];
 
 function num(x: number | null | undefined, d = 2): string {
