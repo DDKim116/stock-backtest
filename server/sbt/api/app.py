@@ -407,6 +407,39 @@ def get_krx_status():
     return krx_status.view()
 
 
+class ExpiryIn(BaseModel):
+    id: str | None = None
+    name: str
+    date: str | None = None
+    note: str | None = None
+
+
+@app.get("/api/expiry", dependencies=[Depends(auth)])
+def get_expiry():
+    """키·기간 만료 목록 (키 값은 없음 — 이름과 날짜만)."""
+    from .. import expiry
+
+    return expiry.view(store)
+
+
+@app.post("/api/expiry", dependencies=[Depends(auth)])
+def post_expiry(body: ExpiryIn):
+    from .. import expiry
+
+    try:
+        return expiry.upsert(store, body.model_dump())
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+
+
+@app.delete("/api/expiry/{iid}", dependencies=[Depends(auth)])
+def delete_expiry(iid: str):
+    from .. import expiry
+
+    expiry.remove(store, iid)
+    return {"ok": True}
+
+
 @app.post("/api/krx-status/renewed", dependencies=[Depends(auth)])
 def krx_renewed():
     from .. import krx_status

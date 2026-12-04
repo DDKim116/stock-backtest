@@ -13,6 +13,7 @@ import ScanResults from "./ScanResults";
 import Explore from "./Explore";
 import Journal from "./Journal";
 import KrxBanner from "./KrxBanner";
+import ExpirySettings, { ExpiryBanner } from "./ExpirySettings";
 import Market from "./Market";
 import Paper from "./Paper";
 import NumInput from "./NumInput";
@@ -340,6 +341,7 @@ export default function App() {
 
       {needLogin && <Login onDone={loadDatasets} />}
       {!needLogin && <KrxBanner />}
+      {!needLogin && tab !== "more" && <ExpiryBanner onOpen={() => setTab("more")} />}
 
       {!needLogin && groupOf(tab).tabs.length > 1 && (
         <div className="mb-4 flex gap-1 rounded-xl border border-border bg-card p-1" role="tablist">
@@ -577,6 +579,7 @@ export default function App() {
       {tab === "more" && (
         <div className="space-y-8">
           <Settings onSaved={loadDatasets} />
+          {!needLogin && <ExpirySettings />}
           {!needLogin && <PushSettings />}
           {!needLogin && <BrokerSettings />}
           {!needLogin && <DartSettings />}

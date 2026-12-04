@@ -25,6 +25,11 @@ def check(store, now: dt.datetime | None = None, send=None) -> str:
         key_reminder(store, now, send)
     except Exception:  # noqa: BLE001 — 키 알림이 실패해도 멈춤 감시는 계속
         pass
+    try:
+        from . import expiry
+        expiry.remind(store, now, send)
+    except Exception:  # noqa: BLE001 — 만료 알림이 실패해도 멈춤 감시는 계속
+        pass
     if not is_trading_day(now.date()) or not (dt.time(8, 45) <= now.time() <= dt.time(15, 35)):
         return "장 밖"
     st = store.get_setting("autotrade_state", {})
