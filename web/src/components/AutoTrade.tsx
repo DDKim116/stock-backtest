@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { useCachedState } from "@/lib/useCachedState";
 import { type Account, asTrade, pnlOf, sizeLabel, wonShort, type AutoStrategy, type AutoView, entryLabel, etfShown, holdingIssues, man, md, type Plan, type Position, won, heldDays } from "@/lib/auto";
 import { pct, retClass, today } from "@/lib/format";
 import type { Bar, Strategy } from "@/lib/types";
@@ -76,12 +77,12 @@ export default function AutoTrade({
   jumpDate?: string | null; // 홈 손익 막대에서 고른 날 → 달력의 그날로
   onJumpUsed?: () => void;
 }) {
-  const [v, setV] = useState<AutoView | null>(null);
+  const [v, setV] = useCachedState<AutoView | null>("auto.v", null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [adding, setAdding] = useState(false);
   const [showLog, setShowLog] = useState(false);
-  const [acct, setAcct] = useState<Account | null>(null);
+  const [acct, setAcct] = useCachedState<Account | null>("auto.acct", null);
   const wide = useWide();
   const roomy = useRoomy(); // 64rem 이상: 기대치 vs 실제를 오른쪽 칸에, 그보다 좁은 폴드 폭은 두 단 아래 전체 폭으로
   const [view, setView] = useState<"today" | "calendar" | "settings">(jumpDate ? "calendar" : "today");
@@ -118,7 +119,7 @@ export default function AutoTrade({
     } catch (e) {
       setErr((e as Error).message);
     }
-  }, []);
+  }, [setAcct, setV]);
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- 처음 한 번 + 1분마다 새로 불러온다
     load();

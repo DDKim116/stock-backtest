@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { api } from "@/lib/api";
+import { useCachedState } from "@/lib/useCachedState";
 import { pct, retClass } from "@/lib/format";
 import { type AutoView, etfShown, heldDays, pnlOf, type Position as Pos, stratOf, wonShort } from "@/lib/auto";
 import type { Spec, Trade } from "@/lib/types";
@@ -127,19 +128,19 @@ export default function Today({
   onTradeCalendar?: (date: string) => void; // 손익 막대에서 고른 날 → 매매 탭 달력
   newsCount: number;
 }) {
-  const [auto, setAuto] = useState<AutoView | null>(null);
-  const [acct, setAcct] = useState<Account | null>(null);
-  const [real, setReal] = useState<RealAccount | null>(null);
-  const [daily, setDaily] = useState<Daily | null>(null);
-  const [pulse, setPulse] = useState<Pulse | null>(null);
-  const [quotes, setQuotes] = useState<Record<string, Quote>>({});
-  const [index, setIndex] = useState<Record<string, IndexQ> | null>(null);
-  const [watch, setWatch] = useState<WatchView | null>(null);
-  const [at, setAt] = useState<string | null>(null);
+  const [auto, setAuto] = useCachedState<AutoView | null>("today.auto", null);
+  const [acct, setAcct] = useCachedState<Account | null>("today.acct", null);
+  const [real, setReal] = useCachedState<RealAccount | null>("today.real", null);
+  const [daily, setDaily] = useCachedState<Daily | null>("today.daily", null);
+  const [pulse, setPulse] = useCachedState<Pulse | null>("today.pulse", null);
+  const [quotes, setQuotes] = useCachedState<Record<string, Quote>>("today.quotes", {});
+  const [index, setIndex] = useCachedState<Record<string, IndexQ> | null>("today.index", null);
+  const [watch, setWatch] = useCachedState<WatchView | null>("today.watch", null);
+  const [at, setAt] = useCachedState<string | null>("today.at", null);
   const [err, setErr] = useState<string | null>(null);
   const [now, setNow] = useState(kstNow);
   const [chart, setChart] = useState<{ trade: Trade; spec: Spec; real?: boolean; sub?: string } | null>(null);
-  const [global, setGlobal] = useState<GlobalQ | null>(null);
+  const [global, setGlobal] = useCachedState<GlobalQ | null>("today.global", null);
   // 누른 계좌 카드 (실전/모의) → 보유 목록을 그 계좌 것만. 다시 누르면 전체. 이 기기에 기억
   const [selAcct, setSelAcct] = useState<"real" | "mock" | null>(null);
   const selGlow = selAcct ? GLOW : "";
@@ -192,7 +193,7 @@ export default function Today({
     } catch (e) {
       setErr((e as Error).message);
     }
-  }, []);
+  }, [setAcct, setAt, setAuto, setDaily, setGlobal, setIndex, setPulse, setQuotes, setReal, setWatch]);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- 처음 한 번 + 장중 20초 / 그 밖 2분마다
