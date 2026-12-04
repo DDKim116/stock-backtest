@@ -754,11 +754,12 @@ function MarketCard({
             </div>
           </div>
         </div>
-        {/* 노는 돈 ETF(코스피200): 누르면 차트 (뒤집기 영역 밖) */}
+        {/* 노는 돈 ETF(코스피200): 누르면 차트 (뒤집기 영역 밖) · ⓘ 에 사고파는 기준 */}
+        <div className="mt-2 flex items-center gap-1">
         <button
           type="button"
           onClick={onEtf}
-          className="tabular mt-2 flex w-full items-center gap-2 rounded-xl border px-3 py-2 text-left"
+          className="tabular flex min-w-0 flex-1 items-center gap-2 rounded-xl border px-3 py-2 text-left"
           style={{ borderColor: "color-mix(in srgb, var(--ix-1) 45%, transparent)" }}
           aria-label={`${etf.name} 차트 보기`}
         >
@@ -769,6 +770,20 @@ function MarketCard({
           <span className={`whitespace-nowrap text-xs ${retClass(etf.q?.change_pct ?? null)}`}>{etf.q?.change_pct != null ? pct(etf.q.change_pct, 2, true) : ""}</span>
           <span className="text-faint" aria-hidden>›</span>
         </button>
+        <InfoButton label="노는 돈 ETF 기준" />
+        </div>
+        <Explain label="노는 돈 ETF 기준">
+          <div className="mt-1 space-y-1 text-[11px] text-muted">
+            <p>
+              <b>사기</b>: 어제 <b>코스피 지수</b> 종가가 <b>100일선 위 그리고 40일선 위</b>(둘 다)면, 장 마감 전(15:10~)에 v2b 가 안 쓰는 남는 현금으로 KODEX 200 을 사요.
+            </p>
+            <p>
+              <b>팔기</b>: 어제 종가가 <b>40일선 아래</b>로 내려오면 다음 날 아침에 앱이 산 몫을 전부 팔아요. 두 선 사이(100일선 아래 · 40일선 위)면 지금 상태 그대로.
+            </p>
+            <p>v2b 매수에 돈이 모자라면 필요한 만큼만 아침에 팔아 써요. 목표가·손절은 없어요 · 원래 들고 있던 KODEX 200 은 건드리지 않아요.</p>
+            <p className="text-faint">기준은 ETF 가격이 아니라 코스피 지수예요 · 시장 탭 코스피 차트의 분홍(100일)·하늘색(40일) 선 · 백테스트 연 +17.3% → +23.9%, 최대 낙폭 −18.6% → −21.4%</p>
+          </div>
+        </Explain>
       </section>
     </InfoGroup>
   );

@@ -356,6 +356,17 @@ def chart(code: str, dataset: str = config.DEFAULT_DATASET, start: str | None = 
     p = runner.panel
     rows = p.rows_for(code)
     if len(rows) == 0:
+        # 주식 데이터에 없는 국내 ETF(예: 노는 돈 ETF KODEX 200) → 야후 일봉 (캐시)
+        if dataset == "kr":
+            from ..data import etf_bars
+
+            b = etf_bars.bars(code)
+            if start:
+                b = [x for x in b if x["t"] >= start]
+            if end:
+                b = [x for x in b if x["t"] <= end]
+            if b:
+                return {"code": code, "name": "", "market": "ETF", "bars": b, "index_name": None, "adj_dates": []}
         raise HTTPException(404, f"{code} 데이터가 없습니다")
     d = p.dates[rows]
     m = np.ones(len(rows), dtype=bool)
