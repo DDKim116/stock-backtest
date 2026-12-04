@@ -167,7 +167,7 @@ def _post(mode: str, path: str, body: dict, headers: dict | None = None, with_he
     except ValueError:
         if r.status_code >= 500:  # 키움 서버 쪽 일시 오류 (HTML 페이지가 온다) — 요청이 처리됐는지는 모른다
             raise KiwoomUncertain(f"키움 응답 오류 {r.status_code}: 키움 서버 일시 오류 (잠시 뒤 저절로 풀림)")
-        raise KiwoomError(f"키움 응답 오류 {r.status_code}: {r.text[:200]}")
+        raise KiwoomError(f"키움 응답 오류 {r.status_code}: {_html_note(r.text)}")
     if r.status_code >= 500:
         raise KiwoomUncertain(f"키움 응답 오류 {r.status_code}: {_explain(data.get('return_msg') or '키움 서버 일시 오류')}")
     if r.status_code >= 400 or data.get("return_code", 0) not in (0, "0"):
@@ -175,6 +175,18 @@ def _post(mode: str, path: str, body: dict, headers: dict | None = None, with_he
     if with_headers:
         return data, dict(getattr(r, "headers", None) or {})
     return data
+
+
+def _html_note(text: str) -> str:
+    """키움이 JSON 대신 웹페이지를 줄 때(서버 점검 안내 등) 그 제목만 짧게."""
+    import html
+    import re
+
+    t = re.search(r"<title[^>]*>(.*?)</title>", text or "", re.I | re.S)
+    title = html.unescape(re.sub(r"\s+", " ", t.group(1))).strip() if t else ""
+    if "<html" in (text or "").lower():
+        return f"키움 서버가 데이터 대신 안내 페이지를 보냄 — 서버 점검 중일 수 있어요 ({title or '제목 없음'})"
+    return (text or "")[:200]
 
 
 def _not_sent(e: requests.RequestException) -> bool:

@@ -259,3 +259,11 @@ def test_query_continuation_headers_sent(net):
     assert sent_headers == [("N", ""), ("Y", "abc")]
     with pytest.raises(kiwoom.KiwoomError):
         kiwoom.call_rows("mock", "/api/dostk/ordr", "kt10001", {}, "x")
+
+
+def test_html_maintenance_page_is_short_message():
+    from sbt.broker import kiwoom
+
+    page = '<!DOCTYPE html><html lang="ko"><head><title>키움증권 시스템 점검 안내</title></head><body>...</body></html>'
+    m = kiwoom._html_note(page)
+    assert "점검" in m and "<html" not in m and "시스템 점검 안내" in m
