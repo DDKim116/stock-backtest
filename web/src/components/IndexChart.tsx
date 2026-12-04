@@ -38,6 +38,12 @@ const MAS: [number, string][] = [
   [120, "--ma-120"],
 ];
 
+// 코스피 차트에만: 노는 돈 ETF 의 기준선 (100일선 위에서 사고, 40일선 아래면 팜) — 굵고 눈에 띄게
+const SIG: [number, string, number][] = [
+  [100, "--sig-100", 2.5],
+  [40, "--sig-40", 2],
+];
+
 function cssVar(name: string): string {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 }
@@ -143,6 +149,7 @@ export default function IndexChart({ ixKey, name, color, bare = false }: { ixKey
       rightPriceScale: { borderVisible: false },
       timeScale: { borderVisible: false },
       localization: { locale: "ko-KR" },
+      handleScroll: { vertTouchDrag: false }, // 위아래로 미는 건 페이지 스크롤에 양보
     });
     const candles = chart.addSeries(CandlestickSeries, {
       upColor: up,
@@ -156,11 +163,13 @@ export default function IndexChart({ ixKey, name, color, bare = false }: { ixKey
     });
     candles.setData(bars.map((b) => ({ time: b.t as Time, open: b.o, high: b.h, low: b.l, close: b.c })));
     const closes = bars.map((b) => b.c);
-    for (const [n, c] of MAS) {
+    const sig = ixKey === "KOSPI";
+    const lines: [number, string, number][] = sig ? [[20, "--ma-20", 1], ...SIG] : MAS.map(([n, c]) => [n, c, 1]);
+    for (const [n, c, w] of lines) {
       const v = sma(closes, n);
       const s = chart.addSeries(LineSeries, {
         color: cssVar(c),
-        lineWidth: 1,
+        lineWidth: w as 1,
         priceLineVisible: false,
         lastValueVisible: false,
         crosshairMarkerVisible: false,
@@ -181,7 +190,7 @@ export default function IndexChart({ ixKey, name, color, bare = false }: { ixKey
       pinRef.current = null;
       chart.remove();
     };
-  }, [bars]);
+  }, [bars, ixKey]);
 
   // 오늘 봉을 차트에 (마지막 봉만 갈아 끼움 — 차트를 새로 만들지 않음)
   useEffect(() => {
@@ -265,12 +274,14 @@ export default function IndexChart({ ixKey, name, color, bare = false }: { ixKey
           </button>
         ))}
         <span className="ml-auto flex gap-2 text-muted">
-          {MAS.map(([n, c]) => (
-            <span key={n} className="flex items-center gap-1">
-              <span className="inline-block h-0.5 w-3 rounded" style={{ background: `var(${c})` }} />
-              {n}일
-            </span>
-          ))}
+          {(ixKey === "KOSPI" ? ([[20, "--ma-20", 1], ...SIG] as [number, string, number][]) : MAS.map(([n, c]) => [n, c, 1] as [number, string, number])).map(
+            ([n, c, w]) => (
+              <span key={n} className={`flex items-center gap-1 ${w > 1 ? "font-semibold" : ""}`} style={w > 1 ? { color: `var(${c})` } : undefined}>
+                <span className="inline-block w-3 rounded" style={{ background: `var(${c})`, height: w > 1 ? 3 : 2 }} />
+                {n}일{w > 1 ? (n === 100 ? " 사는 선" : " 파는 선") : ""}
+              </span>
+            ),
+          )}
         </span>
       </div>
       {err && <p className="text-sm text-critical">⚠ {err}</p>}
@@ -283,7 +294,8 @@ export default function IndexChart({ ixKey, name, color, bare = false }: { ixKey
           boxShadow: `0 0 ${pinned ? 18 : 12}px color-mix(in srgb, ${color} ${pinned ? 38 : 24}%, transparent)`,
         }}
       >
-        <div ref={box} className="h-72 w-full fold:h-80" />
+        {/* 두 손가락으로 차트만 확대 · 한 손가락 위아래는 페이지 스크롤 · 좌우는 차트 이동 */}
+        <div ref={box} className="h-72 w-full fold:h-80" style={{ touchAction: "pan-y" }} />
       </div>
       <Explain label="자료">
         <p className="text-[11px] text-faint">종가는 연도별 분석과 같은 값, 시가·고가·저가는 야후 일봉. 장중에는 오늘 봉을 실시간으로 그려요 (국내: 키움 20초마다 · 미국: 야후 1분마다, 지연될 수 있음). 장 마감 뒤 공식 값으로 바뀝니다.</p>

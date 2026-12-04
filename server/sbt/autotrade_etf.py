@@ -612,7 +612,13 @@ class EtfMixin:
             return 0.0
         prev = self._q("SELECT etf FROM at_equity WHERE date < ? ORDER BY date DESC LIMIT 1", (today,))
         if prev and prev[0]["etf"] is None:
-            return None
+            # 전날 기록이 비었어도, 오늘 아침 앱 몫이 0주였으면(기능을 켠 첫날 등) 전날 평가액은 0 → 정상 판정
+            rows = self._etf_rows("date = ?", (today,))
+            start_qty = self._etf_hold()["qty"] - sum(r["filled"] for r in rows if r["side"] == "buy") \
+                + sum(r["filled"] for r in rows if r["side"] == "sell")
+            if start_qty > 0:
+                return None
+            prev = []
         base = float(prev[0]["etf"]) if prev else 0.0
         val = self._etf_value(now, mode)
         if val is None:

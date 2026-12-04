@@ -8,7 +8,7 @@ import type { Spec, Trade } from "@/lib/types";
 import { useBackClose } from "@/lib/useBackClose";
 import { Upcoming } from "./Calendar";
 import MarketPulse from "./MarketPulse";
-import { EtfHomeRow } from "./EtfRow";
+import { EtfHomeRow, signalText } from "./EtfRow";
 import { Explain, InfoButton, InfoGroup, Swap } from "./ui/Info";
 import PnlChart from "./PnlChart";
 import TradeChart from "./TradeChart";
@@ -138,7 +138,7 @@ export default function Today({
   const [at, setAt] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [now, setNow] = useState(kstNow);
-  const [chart, setChart] = useState<{ trade: Trade; spec: Spec; real?: boolean } | null>(null);
+  const [chart, setChart] = useState<{ trade: Trade; spec: Spec; real?: boolean; sub?: string } | null>(null);
   const [global, setGlobal] = useState<GlobalQ | null>(null);
   // 누른 계좌 카드 (실전/모의) → 보유 목록을 그 계좌 것만. 다시 누르면 전체. 이 기기에 기억
   const [selAcct, setSelAcct] = useState<"real" | "mock" | null>(null);
@@ -166,7 +166,7 @@ export default function Today({
       setAuto(a);
       setErr(null);
       const codes = a.positions.filter((p) => p.status !== "closed").map((p) => p.code);
-      if (a.etf && a.etf.hold.qty > 0) codes.push(a.etf.conf.code); // 노는 돈 ETF 지금 가격
+      codes.push(a.etf?.conf.code ?? "069500"); // 노는 돈 ETF(코스피200) 지금 가격 — 시장 카드에 늘 보임
       const live = a.key_saved;
       const jobs: Promise<unknown>[] = [
         api<WatchView>("/api/watch").then(setWatch, () => {}),
@@ -232,6 +232,23 @@ export default function Today({
       },
       spec: NO_SPEC,
       real: true,
+    });
+  };
+
+  // 노는 돈 ETF(코스피200) 차트: 내 체결만 보는 모드 · 위에 코스피 100일선·40일선 신호
+  const openEtf = () => {
+    const e = auto?.etf;
+    const code = e?.conf.code ?? "069500";
+    back.push();
+    setChart({
+      trade: {
+        code, name: e?.conf.name ?? "KODEX 200", market: "", signal_date: now.date, signal_close: null, limit: null, fill_date: null,
+        fill_price: e && e.hold.qty > 0 ? e.hold.avg : null, outcome: "노는 돈 ETF", outcome_opt: "노는 돈 ETF", uncertain: false,
+        exit_date: null, exit_price: null, days: null, ret: null, ret_opt: null, mfe: null, mae: null,
+      },
+      spec: NO_SPEC,
+      real: true,
+      sub: e ? `노는 돈 ETF · ${signalText(e)}` : "노는 돈 ETF (기능 꺼짐)",
     });
   };
 
@@ -445,7 +462,7 @@ export default function Today({
                       </button>
                     );
                   })}
-                  {etf && <EtfHomeRow e={etf} price={quotes[etf.conf.code]?.price} onClick={() => onGo("auto")} />}
+                  {etf && <EtfHomeRow e={etf} price={quotes[etf.conf.code]?.price} onClick={openEtf} />}
                   {showMock.length > 6 && (
                     <button type="button" onClick={() => onGo("auto")} className="min-h-10 w-full text-left text-xs text-accent">
                       외 {showMock.length - 6}종목 · 모두 보기
@@ -456,7 +473,14 @@ export default function Today({
             })()}
           </section>
 
-          <MarketCard index={index} pulse={pulse} global={global} onMarket={() => onGo("market")} />
+          <MarketCard
+            index={index}
+            pulse={pulse}
+            global={global}
+            onMarket={() => onGo("market")}
+            etf={{ name: auto?.etf?.conf.name ?? "KODEX 200", q: quotes[auto?.etf?.conf.code ?? "069500"], on: auto?.etf?.conf.enabled ? auto.etf.signal.on : undefined }}
+            onEtf={openEtf}
+          />
 
           {/* 다음 일정 */}
           <section className="rounded-2xl border border-border bg-card p-4" aria-label="다음 일정">
@@ -528,7 +552,7 @@ export default function Today({
           currency="KRW"
           onClose={back.close}
           strategy={!chart.real}
-          subtitle={chart.real ? "실전 보유 · 앱 규칙 없음 · 조회만" : undefined}
+          subtitle={chart.sub ?? (chart.real ? "실전 보유 · 앱 규칙 없음 · 조회만" : undefined)}
         />
       )}
     </div>
@@ -626,11 +650,15 @@ function MarketCard({
   pulse,
   global,
   onMarket,
+  etf,
+  onEtf,
 }: {
   index: Record<string, IndexQ> | null;
   pulse: Pulse | null;
   global: GlobalQ | null;
   onMarket: () => void;
+  etf: { name: string; q?: Quote; on?: boolean | null };
+  onEtf: () => void;
 }) {
   const [back, setBack] = useState(false);
   useEffect(() => {
@@ -726,6 +754,21 @@ function MarketCard({
             </div>
           </div>
         </div>
+        {/* 노는 돈 ETF(코스피200): 누르면 차트 (뒤집기 영역 밖) */}
+        <button
+          type="button"
+          onClick={onEtf}
+          className="tabular mt-2 flex w-full items-center gap-2 rounded-xl border px-3 py-2 text-left"
+          style={{ borderColor: "color-mix(in srgb, var(--ix-1) 45%, transparent)" }}
+          aria-label={`${etf.name} 차트 보기`}
+        >
+          <span className="h-2.5 w-2.5 shrink-0 rounded-sm" style={{ background: "var(--ix-1)" }} />
+          <span className="min-w-0 flex-1 truncate text-sm font-medium">{etf.name}</span>
+          {etf.on != null && <span className="whitespace-nowrap text-[11px] text-muted">{etf.on ? "ETF 들기 구간" : "현금 구간"}</span>}
+          <span className="whitespace-nowrap text-sm font-semibold">{etf.q?.price != null ? etf.q.price.toLocaleString("ko-KR") : "–"}</span>
+          <span className={`whitespace-nowrap text-xs ${retClass(etf.q?.change_pct ?? null)}`}>{etf.q?.change_pct != null ? pct(etf.q.change_pct, 2, true) : ""}</span>
+          <span className="text-faint" aria-hidden>›</span>
+        </button>
       </section>
     </InfoGroup>
   );

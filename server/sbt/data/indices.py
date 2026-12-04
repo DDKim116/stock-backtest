@@ -285,6 +285,15 @@ def update_ohlc(log=print, keys=None) -> None:
         df.index = pd.to_datetime(df.index).tz_localize(None).normalize()
         out = df[["Open", "High", "Low", "Close"]].dropna()
         out = out[(out > 0).all(axis=1)]
+        old = ohlc_path(key)
+        if old.exists():  # 야후가 짧은 기간만 주면 덮어쓰지 않는다 (옛 시가·고가·저가가 사라지지 않게)
+            try:
+                n_old = sum(1 for _ in old.open()) - 1
+            except OSError:
+                n_old = 0
+            if n_old > 0 and len(out) < n_old * 0.9:
+                log(f"{INDICES[key]['name']} 일봉: 받은 {len(out):,}일이 기존 {n_old:,}일보다 너무 적어 그대로 둠")
+                continue
         index_dir().mkdir(parents=True, exist_ok=True)
         pd.DataFrame({"date": out.index.strftime("%Y-%m-%d"), "open": out["Open"].round(2).values,
                       "high": out["High"].round(2).values, "low": out["Low"].round(2).values,

@@ -600,3 +600,12 @@ def test_emergency_sell_all_sells_app_share_only(eenv):
     s = kw.etf_orders(side="sell", kind="market")
     assert len(s) == 1 and kw.orders[s[0]]["qty"] == mine
     assert a.etf_base() == 120
+
+
+def test_first_day_no_prev_etf_still_guards(eenv):
+    """ETF 를 처음 켠 날(전날 etf 칸이 비었고 앱 몫 0주) → 손실 한도는 정상 판정 (v2b 손실을 막음)."""
+    a, kw, runner, sent = eenv
+    a.set_settings(daily_loss_pct=8.0)
+    a._x("INSERT OR REPLACE INTO at_equity (date, assets, pnl, ts, etf) VALUES ('2026-10-26', 50000000, 0, '2026-10-26T15:31', NULL)")
+    a.set_settings(etf={"enabled": True})
+    assert a._etf_pnl_today(T(27, 10, 0), "mock", "2026-10-27") == 0.0

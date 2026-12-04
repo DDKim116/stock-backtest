@@ -888,7 +888,8 @@ export default function TradeChart({
       <div className="relative min-h-0 flex-1">
         {err && <p className="p-4 text-sm text-critical">⚠ {err}</p>}
         {!bars && !err && <p className="p-4 text-sm text-muted">불러오는 중…</p>}
-        <div ref={box} className="absolute inset-0" />
+        {/* 두 손가락 벌리기·좁히기는 화면 전체가 아니라 차트만 확대 (전체 화면 차트라 페이지 스크롤이 필요 없음) */}
+        <div ref={box} className="absolute inset-0" style={{ touchAction: "none" }} />
         {pinned && pinCard && (
           <div
             className={`tabular absolute top-2 z-10 w-44 rounded-lg border border-border bg-card/95 p-2 text-xs shadow-lg ${pinLeft ? "left-2" : "right-2 fold:right-16"}`}
