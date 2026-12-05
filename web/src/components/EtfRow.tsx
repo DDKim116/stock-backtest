@@ -37,7 +37,7 @@ const sg = (v?: number) => `${(v ?? 0) > 0 ? "+" : ""}${(v ?? 0).toFixed(1)}%`;
 export function signalText(e: EtfView): string {
   const s = e.signal;
   if (s.on == null) return s.why ?? "신호 모름";
-  return `코스피 ${num(s.close)} · ${s.ma_days ?? e.conf.entry_ma}일선 ${num(s.ma)} (${sg(s.gap)}) · ${s.exit_days ?? e.conf.exit_ma}일선 ${num(s.ma_exit)} (${sg(s.gap_exit)}) · ${md(s.basis)} 종가${s.kept ? " · 두 선 사이라 그대로" : ""}`;
+  return `코스피 ${num(s.close)} · ${s.ma_days ?? e.conf.entry_ma}일선 ${num(s.ma)} (${sg(s.gap)}) · ${s.exit_days ?? e.conf.exit_ma}일선 ${num(s.ma_exit)} (${sg(s.gap_exit)}) · ${md(s.basis)} 종가${s.kept ? " · 높은 선 아래라 쉬는 중" : ""}`;
 }
 const ruleText = (c: { entry_ma: number; exit_ma: number }) =>
   `${c.entry_ma}일선·${c.exit_ma}일선 둘 다 위면 사고, 둘 중 높은 선 아래로 내려오면 팔아요 (정배열이면 ${c.exit_ma}일선, 역배열이면 ${c.entry_ma}일선)`;

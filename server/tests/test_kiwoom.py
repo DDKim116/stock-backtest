@@ -267,3 +267,22 @@ def test_html_maintenance_page_is_short_message():
     page = '<!DOCTYPE html><html lang="ko"><head><title>키움증권 시스템 점검 안내</title></head><body>...</body></html>'
     m = kiwoom._html_note(page)
     assert "점검" in m and "<html" not in m and "시스템 점검 안내" in m
+
+
+def test_order_html_response_is_uncertain(monkeypatch):
+    import pytest
+    from sbt.broker import kiwoom
+
+    class R:
+        status_code = 200
+        text = "<html><head><title>점검</title></head></html>"
+
+        def json(self):
+            raise ValueError
+
+    monkeypatch.setattr(kiwoom.requests, "post", lambda *a, **k: R())
+    with pytest.raises(kiwoom.KiwoomUncertain):
+        kiwoom._post("mock", kiwoom.ORDER_PATH, {})
+    with pytest.raises(kiwoom.KiwoomError) as e:  # 조회는 지금처럼 확정 오류
+        kiwoom._post("mock", "/api/dostk/acnt", {})
+    assert not isinstance(e.value, kiwoom.KiwoomUncertain)

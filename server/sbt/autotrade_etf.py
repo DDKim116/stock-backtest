@@ -212,7 +212,7 @@ class EtfMixin:
                 out.update(on=on, close=round(close, 2), ma=round(avg, 2), gap=round((close / avg - 1) * 100, 2),
                            ma_exit=round(xavg, 2), gap_exit=round((close / xavg - 1) * 100, 2),
                            # 지금 상태가 '두 선 사이라서 이전 상태를 유지'한 것인지 (화면 설명용)
-                           kept=bool((on and close <= avg) or (not on and close >= xavg)))
+                           kept=bool(not on and min(avg, xavg) <= close <= max(avg, xavg)))  # 한 선 위·높은 선 아래라 쉬는 중 (규칙 A2)
         elif "why" not in out:
             out["why"] = "코스피 지수 데이터가 없음"
         self._etf_sig = (key, time.monotonic(), out)

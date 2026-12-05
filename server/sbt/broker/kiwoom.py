@@ -165,6 +165,8 @@ def _post(mode: str, path: str, body: dict, headers: dict | None = None, with_he
     try:
         data = r.json()
     except ValueError:
+        if path == ORDER_PATH:  # 주문인데 데이터가 아닌 응답(점검·프록시 페이지 등) → 들어갔는지 모른다 (다시 보내지 않게)
+            raise KiwoomUncertain(f"키움 주문 응답 {r.status_code} (결과 모름): {_html_note(r.text)}")
         if r.status_code >= 500:  # 키움 서버 쪽 일시 오류 (HTML 페이지가 온다) — 요청이 처리됐는지는 모른다
             raise KiwoomUncertain(f"키움 응답 오류 {r.status_code}: 키움 서버 일시 오류 (잠시 뒤 저절로 풀림)")
         raise KiwoomError(f"키움 응답 오류 {r.status_code}: {_html_note(r.text)}")

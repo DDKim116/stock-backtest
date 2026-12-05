@@ -16,6 +16,8 @@ from .. import config
 
 TTL = 6 * 3600
 _lock = threading.Lock()
+_failed: dict[str, float] = {}  # 받기 실패한 코드 → 시각 (10분 동안 다시 받지 않음)
+FAIL_TTL = 600
 
 
 def _path(code: str) -> Path:
@@ -45,14 +47,17 @@ def bars(code: str) -> list[dict]:
     p = _path(code)
     with _lock:
         fresh = p.exists() and time.time() - p.stat().st_mtime < TTL
-        if not fresh:
+        if not fresh and time.time() - _failed.get(code, 0) > FAIL_TTL:
+            _failed.pop(code, None)
             try:
                 df = _download(code)
                 if df is not None and len(df) and (not p.exists() or len(df) >= sum(1 for _ in p.open()) * 0.9 - 1):
                     p.parent.mkdir(parents=True, exist_ok=True)
                     df.to_csv(p, index=False)
-            except Exception:  # noqa: BLE001 — 야후가 안 되면 옛 캐시
-                pass
+                if df is None or not len(df):
+                    _failed[code] = time.time()
+            except Exception:  # noqa: BLE001 — 야후가 안 되면 옛 캐시 (10분 동안은 다시 묻지 않음)
+                _failed[code] = time.time()
         if not p.exists():
             return []
         df = pd.read_csv(p)
