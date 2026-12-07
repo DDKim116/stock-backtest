@@ -601,7 +601,7 @@ function AccountCard({
       aria-pressed={selected}
       aria-label={`${tag} 계좌${selected ? " (고름 · 보유 목록에 이 계좌만)" : " · 누르면 보유 목록에 이 계좌만"}`}
       className={`flex min-w-0 flex-col gap-0.5 rounded-2xl border bg-card px-3 py-2.5 text-left motion-safe:transition-shadow motion-safe:duration-200 ${
-        kind === "real" ? "border-[1.5px] border-accent-fill/60" : "border-border"
+        "border-border" /* 고르기 전엔 두 카드 모두 기본 테두리 (계좌 색은 고를 때만) */
       } ${selected ? "!border-[var(--r)] ring-[1.5px] ring-[var(--r)] motion-safe:shadow-[0_0_16px_1px_var(--g)]" : ""}`}
       // 고른 카드: 계좌 색 테두리 + (움직임 줄이기 설정이 아니면) 은은한 빛
       style={glowVars(ring)}
