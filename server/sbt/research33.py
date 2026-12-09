@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 
 from . import breadth, config
 from .data.indices import attach as indices_attach
@@ -221,6 +222,77 @@ def run(dataset: str = "kr", log=print) -> Path:
     out = config.DATA_DIR / "research"
     out.mkdir(parents=True, exist_ok=True)
     path = out / f"split-{dt.datetime.now().strftime('%Y%m%d-%H%M')}.txt"
+    path.write_text(report)
+    log("")
+    log(report)
+    return path
+
+
+def run_freq(dataset: str = "kr", log=print) -> Path:
+    """v2b 매수 기회가 1년에 몇 번인지 · 상승장/하락장(코스피 200일선 위/아래) 비교."""
+    from .data.indices import load as index_load
+
+    panel = Panel.load(config.dataset_dir(dataset) / "prices.parquet")
+    if not indices_attach(panel, dataset):
+        raise SystemExit("지수 데이터가 없습니다.")
+    breadth.attach(panel)
+    runner = Runner(panel, {"name": dataset, "markets": ["KOSPI", "KOSDAQ"], "currency": "KRW"})
+    log("v2b 신호 계산…")
+    spec = _family_spec(V2B, ["코스피", "코스닥"])
+    t = _sim(runner, spec, _signals(runner, spec))
+    p = panel
+    sday = pd.DatetimeIndex(p.dates[t.sig])
+    done = ~np.isin(t.outcome_c, [0, 4])
+    ret = np.where(done, t.ret_c, np.nan)
+    k = index_load("KOSPI").sort_index()
+    k.index = pd.to_datetime(k.index)
+    ma = k.rolling(200).mean()
+    up_day = (k > ma).reindex(sday, method="ffill").to_numpy()
+    df = pd.DataFrame({"d": sday, "up": up_day, "ret": ret})
+    days = pd.DatetimeIndex(np.unique(p.dates))
+    days = days[days >= df["d"].min()]
+    reg = (k > ma).reindex(days, method="ffill")
+    # 기회 묶음: 신호일 사이가 5거래일 넘게 떨어지면 새 묶음
+    sd = np.unique(df["d"].to_numpy())
+    pos = np.searchsorted(days.to_numpy(), sd)
+    ep_start = np.r_[True, np.diff(pos) > 5]
+    ep = pd.Series(np.cumsum(ep_start), index=pd.DatetimeIndex(sd))
+    per_day = df.groupby("d").size()
+    taken = per_day.clip(upper=DAILY)  # 하루 10종목 한도
+    kret = k.groupby(k.index.year).last() / k.groupby(k.index.year).last().shift(1) - 1
+    first_year = k[k.index.year == days[0].year]
+    kret.loc[days[0].year] = k[k.index.year == days[0].year].iloc[-1] / first_year.iloc[0] - 1
+
+    L = [f"v2b 매수 기회 빈도 · {dt.date.today()} · 신호 {len(df):,}건 · 코스피 200일선 위 = 상승장, 아래 = 하락장", "",
+         f"  {'해':<5} {'코스피':>7} {'상승장 일수':>8} {'신호':>6} {'신호 난 날':>8} {'기회 묶음':>8} {'살 수 있는 수':>10} "
+         f"{'평균':>7} {'승률':>5}"]
+    for y in sorted(set(df["d"].dt.year)):
+        m = df["d"].dt.year == y
+        dd = per_day[per_day.index.year == y]
+        r = df.loc[m, "ret"].dropna()
+        upf = reg[reg.index.year == y].mean() * 100
+        L.append(f"  {y:<5} {kret.get(y, np.nan) * 100:>+6.0f}% {upf:>7.0f}% {m.sum():>6} {len(dd):>7}일 "
+                 f"{ep[ep.index.year == y].nunique():>7}번 {int(taken[taken.index.year == y].sum()):>9}건 "
+                 f"{r.mean():>+6.2f}% {(r > 0).mean() * 100:>4.0f}%")
+    yrs = (days[-1] - days[0]).days / 365.25
+    L += ["", f"  1년 평균: 신호 난 날 {len(per_day) / yrs:.1f}일 · 기회 묶음 {ep.nunique() / yrs:.1f}번 · "
+              f"살 수 있는 수 {taken.sum() / yrs:.0f}건", "", "상승장 vs 하락장 (신호 난 날의 코스피가 200일선 위/아래)"]
+    for name, flag in (("상승장", True), ("하락장", False)):
+        m = df["up"] == flag
+        nd = int((reg == flag).sum())
+        dd = per_day[per_day.index.isin(df.loc[m, "d"])]
+        r = df.loc[m, "ret"].dropna()
+        L.append(f"  {name}: 해당 거래일 {nd:,}일 중 신호 난 날 {len(dd)}일 ({len(dd) / max(nd, 1) * 250:.1f}일/250거래일) · "
+                 f"신호 {m.sum():,}건 · 살 수 있는 수 {int(dd.clip(upper=DAILY).sum()):,}건 "
+                 f"({dd.clip(upper=DAILY).sum() / max(nd, 1) * 250:.0f}건/250거래일) · 평균 {r.mean():+.2f}% · "
+                 f"승률 {(r > 0).mean() * 100:.0f}%")
+    L += ["", "읽는 법: 신호 = 조건 맞은 종목 수 · 신호 난 날 = 하나라도 신호가 난 날 · 기회 묶음 = 5거래일 안에 이어진 신호일을 "
+              "한 번으로 센 것(급락 한 번 = 한 묶음) · 살 수 있는 수 = 하루 10종목 한도만 적용(돈 부족은 무시) · 평균/승률은 "
+              "거래당(비용 차감)"]
+    report = "\n".join(L)
+    out = config.DATA_DIR / "research"
+    out.mkdir(parents=True, exist_ok=True)
+    path = out / f"v2b-freq-{dt.datetime.now().strftime('%Y%m%d-%H%M')}.txt"
     path.write_text(report)
     log("")
     log(report)
