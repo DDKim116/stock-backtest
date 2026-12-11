@@ -1,7 +1,7 @@
 "use client";
 
 import { strategyTone } from "@/lib/auto";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError, apiUrl, setApiUrl, setToken } from "@/lib/api";
 import { pct } from "@/lib/format";
 import { idbGet, idbSet } from "@/lib/persist";
@@ -117,6 +117,9 @@ export default function App() {
   const [journalPrefill, setJournalPrefill] = useState<JournalPrefill | null>(null);
   const [restored, setRestored] = useState(false); // 저장된 화면을 읽기 전에는 덮어쓰지 않도록
   const [restoredAt, setRestoredAt] = useState<string | null>(null);
+  // 복원한 '오늘 신호'가 서버 최신 데이터보다 오래됐을 때 자동 다시 계산: 진행 중이면 최신 날짜, 실패하면 짧은 오류
+  const [autoScan, setAutoScan] = useState<{ state: "running" | "failed"; end: string; msg?: string } | null>(null);
+  const autoTried = useRef<string | null>(null); // 이 세션에서 한 번 본 '데이터셋|신호 기준일' (무한 반복·중복 방지)
   const clearPrefill = useCallback(() => setJournalPrefill(null), []);
   // 홈 손익 막대 → 매매 탭 키움 자동 달력의 그날
   const [calJump, setCalJump] = useState<string | null>(null);
@@ -233,23 +236,52 @@ export default function App() {
   };
 
   // 오늘 신호: 마지막 거래일 기준으로 조건에 맞는 종목과 주문 상태
-  const doScan = async (s: Spec) => {
+  // auto: 복원한 결과를 최신 데이터로 저절로 다시 계산 — 실패해도 큰 오류 칸 대신 '지난번 결과' 줄에 짧게, 화면도 움직이지 않는다
+  const doScan = async (s: Spec, auto = false): Promise<string | null> => {
     setRunning(true);
-    setError(null);
+    if (!auto) setError(null);
     try {
       const r = await api<ScanResult>("/api/scan", { body: { dataset, spec: s } });
       setScan(r);
       setResult(null);
       setDetail(null);
       setRestoredAt(null);
-      setTimeout(() => document.getElementById("scan")?.scrollIntoView({ behavior: "smooth" }), 50);
+      setAutoScan(null);
+      if (!auto) setTimeout(() => document.getElementById("scan")?.scrollIntoView({ behavior: "smooth" }), 50);
+      return null;
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) setNeedLogin(true);
-      setError((e as Error).message);
+      if (!auto) setError((e as Error).message);
+      return (e as Error).message || "오류";
     } finally {
       setRunning(false);
     }
   };
+
+  // 검증 탭에 들어올 때: 복원한 '오늘 신호'의 기준일보다 서버 데이터가 새로우면 한 번 저절로 다시 계산 (일반 '검증' 복원은 그대로)
+  const scanRef = useRef(doScan);
+  useEffect(() => {
+    scanRef.current = doScan; // 아래 효과가 늘 최신 doScan(지금 데이터셋)을 쓰게 (먼저 실행됨)
+  });
+  useEffect(() => {
+    if (tab !== "run" || !restoredAt || !scan || running) return;
+    // 데이터셋 목록을 읽어 지금 데이터셋이 정해진 뒤에만 (첫 화면에서 기본값 'kr' 로 잘못 계산하지 않게)
+    if (datasets.length === 0 || (scan.dataset?.name && scan.dataset.name !== dataset)) return;
+    const key = `${dataset}|${scan.as_of}`;
+    if (autoTried.current === key) return;
+    autoTried.current = key; // 확인 요청 전에 적어 둔다 (두 번 불려도 한 번만)
+    api<DatasetInfo[]>("/api/datasets").then(
+      (ds) => {
+        const end = ds.find((d) => d.name === dataset)?.meta?.end;
+        if (!end || end <= scan.as_of) return; // 같은 날(또는 모름)이면 그대로
+        setAutoScan({ state: "running", end });
+        scanRef.current(scan.spec, true).then((err) => {
+          if (err) setAutoScan({ state: "failed", end, msg: err.replace(/\s+/g, " ").slice(0, 60) });
+        });
+      },
+      () => {}, // 최신 날짜를 못 읽으면 지금처럼 '다시 실행' 버튼만
+    );
+  }, [tab, restoredAt, scan, running, dataset, datasets]);
 
   const save = async (s: Spec) => {
     const name = prompt("저장할 이름", s.name || "") ?? "";
@@ -414,7 +446,14 @@ export default function App() {
             <div className="mt-6 flex items-center justify-between gap-2 rounded-xl border border-border bg-card px-3 py-2 text-xs text-muted">
               <span>
                 지난번 {scan ? "오늘 신호" : "검증"} 결과입니다 ({new Date(restoredAt).toLocaleString("ko-KR", { dateStyle: "short", timeStyle: "short" })}
-                ). 그 뒤 데이터가 갱신됐을 수 있어요.
+                ).{" "}
+                {scan && autoScan?.state === "running" ? (
+                  <span className="text-accent">최신 데이터({autoScan.end.slice(5).replace("-", "/")})로 다시 계산 중…</span>
+                ) : scan && autoScan?.state === "failed" ? (
+                  <span className="text-warning">최신 데이터로 다시 계산하지 못했어요 ({autoScan.msg})</span>
+                ) : (
+                  "그 뒤 데이터가 갱신됐을 수 있어요."
+                )}
               </span>
               <button
                 type="button"
