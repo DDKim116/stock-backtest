@@ -143,3 +143,45 @@ def test_autotrade_notify_kind(tmp_path):
     s.set_setting("autotrade", {**raw, "account": "real"})
     a.notify("매수 체결 · 나", "1주")
     assert got[-1][2]["kind"] == "auto_real"  # 실투 계좌는 꿀색
+
+
+def test_record_failure_does_not_block_push(tmp_path, monkeypatch):
+    s = _store(tmp_path)
+    s.set_setting("push_subs", [{"endpoint": "https://p/x", "keys": {"p256dh": "a", "auth": "b"}}])
+    sent = []
+    monkeypatch.setattr(push, "send_one", lambda sub, payload, ttl=0: sent.append(payload))
+
+    def boom(*a, **k):
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(push, "record", boom)
+    r = push.send(s, "매수 체결 · 가", "1주", tab="auto", kind="auto_mock")
+    assert r["sent"] == 1 and len(sent) == 1 and sent[0]["id"] is None and sent[0]["tag"]
+    assert any("알림함 저장 실패" in e for e in r["errors"])
+    # 반대로 기기 전송이 실패해도 알림함에는 남는다
+    monkeypatch.undo()
+    monkeypatch.setattr(push, "send_one", lambda sub, payload, ttl=0: (_ for _ in ()).throw(RuntimeError("푸시 서비스 오류")))
+    r = push.send(s, "매수 체결 · 나", "1주", tab="auto", kind="auto_mock")
+    assert r["sent"] == 0 and r["errors"] and push.inbox(s)["items"][0]["title"] == "[ 매수 체결 · 나 ]"
+
+
+def test_notify_failure_keeps_trading(tmp_path):
+    """알림이 예외를 던져도 (알림함 저장 오류 등) 그 틱의 매수 주문은 그대로 나간다."""
+    from sbt import autotrade
+    from test_autotrade import TEXT as V2B, FakeKw, FakeRunner, T
+
+    s = _store(tmp_path)
+    sid = s.save("급락 반등 v2b · 시험", V2B)["id"]
+    kw, runner, logs = FakeKw(), FakeRunner(), []
+
+    def broken(title, body, **meta):
+        raise RuntimeError("database is locked")
+
+    a = autotrade.Auto(s, kw, lambda ds: runner, broken, parse_text, log_print=logs.append)
+    a.set_settings(enabled=True, strategy_id=sid, mode="auto")
+    runner.rows["2026-10-23"] = [{"code": "000009", "name": "마", "signal_date": "2026-10-23", "close": 10_000, "value": 1e9}]
+    a.tick(T(23, 20, 15))  # 후보 알림이 실패해도 후보는 만들어진다
+    assert a.plans("2026-10-26")[0]["status"] == "approved"
+    a.tick(T(26, 8, 50))  # 매수 주문 알림이 실패해도 주문은 나가고 기록된다
+    assert kw.find(side="buy", code="000009") and a.plans("2026-10-26")[0]["status"] == "ordered"
+    assert any("알림 실패" in x for x in logs)

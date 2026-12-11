@@ -1466,18 +1466,24 @@ def _push_tick(now: dt.datetime | None = None) -> list[str]:
             if not rows and not pf["signals_empty"]:
                 continue
             title = f"[ 오늘 신호 - {push.short_name(strat['name'], spec)} ]"
-            push.send(store, title, push.signal_body(rows, spec),
-                      tab="run", tag=f"signal-{sid}-{as_of}", kind="signal", link=f"#run/scan/{sid}",
-                      color=push.strategy_color(store, sid, strat["name"], spec))
-            sent_titles.append(title)
+            try:  # 한 전략 알림이 실패해도 나머지는 보내고, 이 날짜는 보낸 것으로 친다 (같은 신호를 다시 보내지 않게)
+                push.send(store, title, push.signal_body(rows, spec),
+                          tab="run", tag=f"signal-{sid}-{as_of}", kind="signal", link=f"#run/scan/{sid}",
+                          color=push.strategy_color(store, sid, strat["name"], spec))
+                sent_titles.append(title)
+            except Exception as e:  # noqa: BLE001
+                print(f"신호 알림 실패 ({strat['name']}): {e}", flush=True)
         if pf["paper"]:
             done = set(st["sent"])
             fresh = [it for it in _paper_news_items(ds)[0] if push.news_key(it) not in done and it["date"] >= prev]
             if fresh:
                 title = f"[ 모투 소식 {len(fresh)}건 ]"
-                push.send(store, title, push.news_text(fresh), tab="paper", tag=f"paper-{ds}-{as_of}", kind="info",
-                          link="#paper")
-                sent_titles.append(title)
+                try:
+                    push.send(store, title, push.news_text(fresh), tab="paper", tag=f"paper-{ds}-{as_of}", kind="info",
+                              link="#paper")
+                    sent_titles.append(title)
+                except Exception as e:  # noqa: BLE001
+                    print(f"모투 소식 알림 실패: {e}", flush=True)
                 st["sent"] += [push.news_key(it) for it in fresh]
         st["asof"][ds] = as_of
         changed = True

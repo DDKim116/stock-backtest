@@ -170,5 +170,8 @@ class Watch:
         from . import push
 
         for title, body, sid, name in msgs:  # 장중 감시: 그 전략 색 · 누르면 키움 자동의 감시 카드
-            push.call(self.notify, f"[ 감시 · {title} ]", body, kind="watch", color=push.strategy_color(self.store, sid, name),
-                      link="#auto/watch")
+            try:  # 알림 하나가 실패해도 나머지 알림·감시는 계속
+                push.call(self.notify, f"[ 감시 · {title} ]", body, kind="watch",
+                          color=push.strategy_color(self.store, sid, name), link="#auto/watch")
+            except Exception as e:  # noqa: BLE001
+                print(f"감시 알림 실패 ({title[:40]}): {e}", flush=True)

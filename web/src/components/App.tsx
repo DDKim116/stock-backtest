@@ -141,6 +141,7 @@ export default function App() {
   const [unread, setUnread] = useUnread(!needLogin);
   const [autoFocus, setAutoFocus] = useState<{ to: "plans" | "watch" | "top"; n: number } | null>(null);
   const [pendingLink, setPendingLink] = useState<string | null>(null);
+  const clearAutoFocus = useCallback(() => setAutoFocus(null), []);
 
   const loadDatasets = useCallback(async () => {
     try {
@@ -346,6 +347,7 @@ export default function App() {
   // 오늘 신호 알림: 그 전략(id)의 '오늘 신호'를 그 전략 시장의 데이터로 바로 계산 (doScan 세대 규칙 그대로)
   const scanLinked = async (sid: number) => {
     setTab("run");
+    const g0 = gen.current; // 전략을 읽는 사이 다른 실행이 시작되면 포기
     try {
       const st = (await api<Strategy[]>("/api/strategies")).find((x) => x.id === sid);
       if (!st) {
@@ -353,6 +355,7 @@ export default function App() {
         return;
       }
       const r = await api<{ spec: Spec }>("/api/parse", { body: { text: st.text } });
+      if (gen.current !== g0) return;
       const named = { ...r.spec, name: st.name };
       const fits = (d: DatasetInfo) => d.ready && named.universe.markets.every((m) => d.markets.includes(m));
       const ds = datasets.find((d) => fits(d) && !d.synthetic) ?? datasets.find(fits) ?? datasets.find((d) => d.name === dataset);
@@ -708,7 +711,7 @@ export default function App() {
             </span>
           </div>
           {/* 장중 실시간 감시(WatchCard)는 키움 자동 화면의 '설정'으로 옮김 */}
-          <AutoTrade onFlash={flash} jumpDate={calJump} onJumpUsed={clearCalJump} focus={autoFocus} />
+          <AutoTrade onFlash={flash} jumpDate={calJump} onJumpUsed={clearCalJump} focus={autoFocus} onFocusUsed={clearAutoFocus} />
         </div>
       )}
       {!needLogin && tab === "paper" && (

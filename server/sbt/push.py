@@ -122,12 +122,20 @@ def send(store, title: str, body: str, tab: str = "", tag: str = "", kind: str =
     kind = kind or classify(title, tab)
     color = kind_color(kind, color)
     link = link or LINK_BY_TAG.get(tag.split("-")[0] if tag else "", "") or (f"#{tab}" if tab else "")
-    nid = record(store, title, body, kind, color, link, tag)
-    subs = store.get_setting("push_subs", [])
-    ok, errors, keep = 0, [], []
+    errors: list[str] = []
+    try:  # 알림함 저장이 실패해도 기기로는 보낸다
+        nid = record(store, title, body, kind, color, link, tag)
+    except Exception as e:  # noqa: BLE001
+        nid = None
+        errors.append(f"알림함 저장 실패: {e}")
+    try:
+        subs = store.get_setting("push_subs", [])
+    except Exception as e:  # noqa: BLE001
+        return {"sent": 0, "errors": errors + [f"구독 목록을 못 읽음: {e}"], "id": nid}
+    ok, keep = 0, []
     # tag: 같은 알림의 갱신만 같은 tag (서로 다른 알림이 덮어쓰지 않게, 비었으면 알림마다 다른 값)
-    payload = {"title": title, "body": body, "tab": tab, "tag": tag or f"n{nid}", "link": link, "id": nid,
-               "kind": kind, "icon": icon_path(color)}
+    payload = {"title": title, "body": body, "tab": tab, "tag": tag or (f"n{nid}" if nid else f"t{time.time_ns()}"),
+               "link": link, "id": nid, "kind": kind, "icon": icon_path(color)}
     for s in subs:
         try:
             send_one(s, payload)
@@ -139,7 +147,10 @@ def send(store, title: str, body: str, tab: str = "", tag: str = "", kind: str =
             errors.append(str(e))
             keep.append(s)
     if len(keep) != len(subs):
-        store.set_setting("push_subs", keep)
+        try:
+            store.set_setting("push_subs", keep)
+        except Exception as e:  # noqa: BLE001
+            errors.append(str(e))
     return {"sent": ok, "errors": errors, "id": nid}
 
 
@@ -239,7 +250,6 @@ def short_name(name: str, spec=None) -> str:
 
 # ---------------------------------------------------------------- 알림함 (서버에 남김, 기기 구독이 없어도)
 KEEP_N, KEEP_DAYS = 300, 60
-_ready: set[int] = set()
 
 
 def _now() -> dt.datetime:
@@ -249,8 +259,7 @@ def _now() -> dt.datetime:
 
 
 def _table(store) -> None:
-    if id(store.db) in _ready:
-        return
+    """알림함 표 (없으면 만든다 · IF NOT EXISTS 라 매번 불러도 가볍다)."""
     from .api.store import _lock
 
     with _lock:
@@ -259,7 +268,6 @@ def _table(store) -> None:
             title TEXT NOT NULL, body TEXT NOT NULL, link TEXT NOT NULL DEFAULT '', tag TEXT NOT NULL DEFAULT '',
             read INTEGER NOT NULL DEFAULT 0)""")
         store.db.commit()
-    _ready.add(id(store.db))
 
 
 def record(store, title: str, body: str, kind: str, color: str, link: str = "", tag: str = "",

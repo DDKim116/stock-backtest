@@ -168,13 +168,20 @@ class Auto(EtfMixin):
     # ------------------------------------------------------------ 알림
     def notify(self, title: str, body: str, link: str = "#auto") -> None:
         """휴대폰 알림 + 알림함. 종류: 경고(⚠·확인 필요 등) = 빨강, 그 밖은 계좌 모드 색 (모의 = 보라 · 실투 = 꿀색).
-        제목은 '[ 짧은 분류 ]' 로 (push.fmt_title), 누르면 link (기본: 매매 → 키움 자동)."""
+        제목은 '[ 짧은 분류 ]' 로 (push.fmt_title), 누르면 link (기본: 매매 → 키움 자동).
+        알림이 실패해도(푸시·알림함 저장 오류) 매매 단계는 계속한다 — 실패는 서버 로그에만."""
         try:
-            mode = self.settings().get("account", "mock")
-        except Exception:  # noqa: BLE001
-            mode = "mock"
-        kind = "warn" if push.is_warn(title) else ("auto_real" if mode == "real" else "auto_mock")
-        push.call(self._notify_fn, push.fmt_title(title), body, kind=kind, link=link)
+            try:
+                mode = self.settings().get("account", "mock")
+            except Exception:  # noqa: BLE001
+                mode = "mock"
+            kind = "warn" if push.is_warn(title) else ("auto_real" if mode == "real" else "auto_mock")
+            push.call(self._notify_fn, push.fmt_title(title), body, kind=kind, link=link)
+        except Exception as e:  # noqa: BLE001
+            try:
+                self.print(f"알림 실패 ({title[:40]}): {e}")
+            except Exception:  # noqa: BLE001
+                pass
 
     # ------------------------------------------------------------ 저장
     def _q(self, sql: str, args=()) -> list[dict]:
