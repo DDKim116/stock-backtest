@@ -6,10 +6,12 @@
 from __future__ import annotations
 
 import base64
+import datetime as dt
 import hashlib
 import hmac
 import json
 import os
+import re
 import struct
 import time
 from urllib.parse import urlsplit
@@ -111,13 +113,24 @@ def send_one(sub: dict, payload: dict, ttl: int = 12 * 3600) -> None:
         raise RuntimeError(f"푸시 서비스 오류 {r.status_code}: {r.text[:200]}")
 
 
-def send(store, title: str, body: str, tab: str = "", tag: str = "") -> dict:
-    """등록된 모든 기기로 보낸다. 끝난 구독은 지운다."""
+def send(store, title: str, body: str, tab: str = "", tag: str = "", kind: str = "", link: str = "",
+         color: str = "") -> dict:
+    """알림함에 남기고, 등록된 모든 기기로 보낸다. 끝난 구독은 지운다.
+    kind: signal · watch · auto_mock · auto_real · warn · info (비우면 제목으로 정함)
+    link: 앱 안 이동 대상 ('#auto/plans' 처럼, 비우면 tag·tab 으로 정함) · color: 종류 색 이름(lime·lav…) 또는 전략 #RRGGBB"""
+    title = fmt_title(title)
+    kind = kind or classify(title, tab)
+    color = kind_color(kind, color)
+    link = link or LINK_BY_TAG.get(tag.split("-")[0] if tag else "", "") or (f"#{tab}" if tab else "")
+    nid = record(store, title, body, kind, color, link, tag)
     subs = store.get_setting("push_subs", [])
     ok, errors, keep = 0, [], []
+    # tag: 같은 알림의 갱신만 같은 tag (서로 다른 알림이 덮어쓰지 않게, 비었으면 알림마다 다른 값)
+    payload = {"title": title, "body": body, "tab": tab, "tag": tag or f"n{nid}", "link": link, "id": nid,
+               "kind": kind, "icon": icon_path(color)}
     for s in subs:
         try:
-            send_one(s, {"title": title, "body": body, "tab": tab, "tag": tag})
+            send_one(s, payload)
             ok += 1
             keep.append(s)
         except Gone:
@@ -127,7 +140,182 @@ def send(store, title: str, body: str, tab: str = "", tag: str = "") -> dict:
             keep.append(s)
     if len(keep) != len(subs):
         store.set_setting("push_subs", keep)
-    return {"sent": ok, "errors": errors}
+    return {"sent": ok, "errors": errors, "id": nid}
+
+
+def call(fn, title: str, body: str, **meta) -> None:
+    """notify 함수 부르기: 종류·이동 대상(meta)을 받을 수 있는 함수면 같이 넘기고, (제목, 본문)만 받는 함수(시험 등)면 그 둘만."""
+    import inspect
+
+    try:
+        ps = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        ps = {}
+    if any(p.kind == p.VAR_KEYWORD for p in ps.values()):
+        fn(title, body, **meta)
+    else:
+        fn(title, body, **{k: v for k, v in meta.items() if k in ps})
+
+
+# ---------------------------------------------------------------- 종류 · 색 · 아이콘
+# 색 이름 → 웹 globals.css 토큰 (lime = --mid · lav = --on-lav · honey = --accent-fill · red = --critical · gray = --faint)
+NAMED = ("lime", "lav", "honey", "red", "gray")
+KIND_COLOR = {"auto_mock": "lav", "auto_real": "honey", "warn": "red", "info": "gray"}
+# 알림 아이콘을 따로 만든 전략 색 (autotrade.COLORS) — 그 밖의 색은 회색 아이콘
+ICON_HEX = ("A99CF5", "B5E655", "3CC4B4", "F08A5D", "7EC8F2", "E3B341", "FF7AB8")
+WARN_WORDS = ("확인 필요", "손절선 아래", "불일치", "손실 한도", "비상 정지", "멈춰", "멈춤", "막힘", "실패")
+LINK_BY_TAG = {"server": "#more/server", "macro": "#market", "test": "#more/push", "key": "#more/keys",
+               "expiry": "#more/keys"}
+
+
+def is_warn(title: str) -> bool:
+    t = title.strip().lstrip("[").strip()
+    return t.startswith("⚠") or any(w in title for w in WARN_WORDS)
+
+
+def classify(title: str, tab: str = "") -> str:
+    if is_warn(title):
+        return "warn"
+    return {"run": "signal"}.get(tab, "info")
+
+
+def kind_color(kind: str, color: str = "") -> str:
+    if kind in KIND_COLOR:
+        return KIND_COLOR[kind]
+    return color if (color in NAMED or (color.startswith("#") and len(color) == 7)) else "gray"
+
+
+def icon_path(color: str) -> str:
+    """휴대폰 알림 아이콘 (web/public/notif/*.png, scripts/make_notif_icons.py 로 만든다)."""
+    if color in NAMED:
+        return f"/notif/{color}.png"
+    h = color.lstrip("#").upper()
+    if h == "B5E655":
+        return "/notif/lime.png"
+    return f"/notif/{h}.png" if h in ICON_HEX else "/notif/gray.png"
+
+
+def fmt_title(title: str) -> str:
+    """제목 형식 맞추기: '[ 짧은 분류 ]'. 앞의 ⚠·🔑 표시는 뗀다 (경고는 색으로 구분)."""
+    t = title.strip()
+    if t.startswith("["):
+        return t
+    for p in ("⚠", "🔑", "⏰"):
+        t = t.removeprefix(p).strip()
+    return f"[ {t} ]"
+
+
+MID_RE = re.compile(r"\(?(시가\+종가|종가\+시가)\)?/2")
+
+
+def is_midpoint(spec) -> bool:
+    try:
+        e = spec.entry
+        return e.type == "limit" and bool(MID_RE.fullmatch((e.price or "").replace(" ", "")))
+    except AttributeError:
+        return False
+
+
+def strategy_color(store, sid: int | None = None, name: str = "", spec=None) -> str:
+    """전략 색: 중간값 = 라임 · v2b = 보라 · 그 밖은 자동 매매에 정해 둔 그 전략 색 · 없으면 회색."""
+    if (spec is not None and is_midpoint(spec)) or "중간값" in name:
+        return "lime"
+    if "v2b" in name.lower():
+        return "lav"
+    for x in (store.get_setting("autotrade", {}) or {}).get("strategies") or []:
+        if sid is not None and x.get("id") == sid and x.get("color"):
+            return str(x["color"])
+    return "gray"
+
+
+def short_name(name: str, spec=None) -> str:
+    """알림 제목용 짧은 전략 이름: v2b · 중간값 · 그 밖은 앞 12자."""
+    if "v2b" in name.lower():
+        return "v2b"
+    if (spec is not None and is_midpoint(spec)) or "중간값" in name:
+        return "중간값"
+    return name[:12]
+
+
+# ---------------------------------------------------------------- 알림함 (서버에 남김, 기기 구독이 없어도)
+KEEP_N, KEEP_DAYS = 300, 60
+_ready: set[int] = set()
+
+
+def _now() -> dt.datetime:
+    from zoneinfo import ZoneInfo
+
+    return dt.datetime.now(ZoneInfo("Asia/Seoul")).replace(tzinfo=None)
+
+
+def _table(store) -> None:
+    if id(store.db) in _ready:
+        return
+    from .api.store import _lock
+
+    with _lock:
+        store.db.execute("""CREATE TABLE IF NOT EXISTS notifications (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, kind TEXT NOT NULL, color TEXT NOT NULL,
+            title TEXT NOT NULL, body TEXT NOT NULL, link TEXT NOT NULL DEFAULT '', tag TEXT NOT NULL DEFAULT '',
+            read INTEGER NOT NULL DEFAULT 0)""")
+        store.db.commit()
+    _ready.add(id(store.db))
+
+
+def record(store, title: str, body: str, kind: str, color: str, link: str = "", tag: str = "",
+           now: dt.datetime | None = None) -> int:
+    """알림함에 하나 남기고, 최근 300건 · 60일만 둔다."""
+    from .api.store import _lock
+
+    _table(store)
+    now = now or _now()
+    with _lock:
+        cur = store.db.execute("INSERT INTO notifications (ts, kind, color, title, body, link, tag) VALUES (?,?,?,?,?,?,?)",
+                               (now.isoformat(timespec="seconds"), kind, color, title, body, link, tag))
+        nid = cur.lastrowid
+        store.db.execute("DELETE FROM notifications WHERE ts < ?",
+                         ((now - dt.timedelta(days=KEEP_DAYS)).isoformat(timespec="seconds"),))
+        store.db.execute("DELETE FROM notifications WHERE id <= (SELECT id FROM notifications ORDER BY id DESC LIMIT 1 OFFSET ?)",
+                         (KEEP_N,))
+        store.db.commit()
+    return int(nid)
+
+
+def inbox(store, limit: int = 100) -> dict:
+    from .api.store import _lock
+
+    _table(store)
+    with _lock:
+        rows = [dict(r) for r in store.db.execute("SELECT * FROM notifications ORDER BY id DESC LIMIT ?",
+                                                  (max(1, min(int(limit), KEEP_N)),)).fetchall()]
+    for r in rows:
+        r["read"] = bool(r["read"])
+    return {"items": rows, "unread": unread(store)}
+
+
+def unread(store) -> int:
+    from .api.store import _lock
+
+    _table(store)
+    with _lock:
+        return int(store.db.execute("SELECT COUNT(*) FROM notifications WHERE read = 0").fetchone()[0])
+
+
+def mark_read(store, ids: list[int] | None = None, all_: bool = False) -> int:
+    from .api.store import _lock
+
+    _table(store)
+    with _lock:
+        if all_:
+            cur = store.db.execute("UPDATE notifications SET read = 1 WHERE read = 0")
+        else:
+            ids = [int(i) for i in ids or []][:500]
+            if not ids:
+                return 0
+            cur = store.db.execute(f"UPDATE notifications SET read = 1 WHERE read = 0 AND id IN ({','.join('?' * len(ids))})",
+                                   ids)
+        store.db.commit()
+        return cur.rowcount
 
 
 def add_sub(store, sub: dict, device: str = "") -> None:
@@ -164,6 +352,34 @@ def signal_text(results: list[tuple[str, list[dict]]], empty: bool) -> str | Non
         more = f" 외 {len(rows) - 3}" if len(rows) > 3 else ""
         lines.append(f"{name}: {len(rows)}개 · {names}{more}")
     return "\n".join(lines) if lines else None
+
+
+def _px(v: float) -> str:
+    return f"{v:,.0f}" if abs(v) >= 100 else f"{v:,.2f}"
+
+
+def signal_body(rows: list[dict], spec) -> str:
+    """한 전략의 그날 신호 → 한 줄에 한 종목 '종목명 · 매수 61,200 · 매도 64,300' (최대 4줄, 넘으면 '외 N').
+    지정가 전략: 매수 = 지정가, 매도 = 지정가 × (1 + 목표%) · 시가 매수: '매수 시가 · 매도 +목표%' · 목표 없으면 매도 생략."""
+    if not rows:
+        return "신호 없음"
+    tgt = getattr(getattr(spec, "exit", None), "target_pct", None)
+    limit_kind = getattr(getattr(spec, "entry", None), "type", "") == "limit"
+    lines = []
+    for r in rows[:4]:
+        if limit_kind and r.get("limit"):
+            buy = float(r["limit"])
+            s = f"{r['name']} · 매수 {_px(buy)}"
+            if tgt is not None:
+                s += f" · 매도 {_px(buy * (1 + tgt / 100))}"
+        else:
+            s = f"{r['name']} · 매수 시가"
+            if tgt is not None:
+                s += f" · 매도 +{tgt:g}%"
+        lines.append(s)
+    if len(rows) > 4:
+        lines.append(f"외 {len(rows) - 4}")
+    return "\n".join(lines)
 
 
 def news_key(it: dict) -> str:

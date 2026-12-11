@@ -20,7 +20,7 @@ STALE = 180  # 초
 
 def check(store, now: dt.datetime | None = None, send=None) -> str:
     now = now or dt.datetime.now(KST).replace(tzinfo=None)
-    send = send or (lambda t, b: push.send(store, t, b, tab="auto"))
+    send = send or _default_send(store)
     try:
         key_reminder(store, now, send)
     except Exception:  # noqa: BLE001 — 키 알림이 실패해도 멈춤 감시는 계속
@@ -47,6 +47,15 @@ def check(store, now: dt.datetime | None = None, send=None) -> str:
         send("자동 매매가 다시 작동해요", f"{wd['alert'][11:16]} 부터 멈췄다가 {now:%H:%M} 에 돌아왔어요.")
         store.set_setting("watchdog", {})
     return "정상"
+
+
+def _default_send(store):
+    """지킴이·키·만료 알림: 종류(경고·회색)와 누르면 갈 곳 (키 갱신 → 설정의 키움 연결, 만료 → 만료 알림 설정)."""
+    def send(title: str, body: str) -> None:
+        link = "#more/keys" if "키" in title and "갱신" in title else "#more/expiry" if title.startswith("⏰") else "#auto"
+        push.send(store, title, body, tab="auto" if link == "#auto" else "more",
+                  kind="warn" if push.is_warn(title) else "info", link=link)
+    return send
 
 
 def key_reminder(store, now: dt.datetime, send) -> int:

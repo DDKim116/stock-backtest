@@ -1372,11 +1372,33 @@ def push_set_prefs(body: PushPrefsIn):
     return push_info()
 
 
+# ---------------------------------------------------------------- 알림함 (보낸 알림 · 기기 구독이 없어도 남음)
+class NotifReadIn(BaseModel):
+    ids: list[int] = []
+    all: bool = False
+
+
+@app.get("/api/notifications", dependencies=[Depends(auth)])
+def notifications(limit: int = 100):
+    return push.inbox(store, limit)
+
+
+@app.get("/api/notifications/unread", dependencies=[Depends(auth)])
+def notifications_unread():
+    return {"unread": push.unread(store)}
+
+
+@app.post("/api/notifications/read", dependencies=[Depends(auth)])
+def notifications_read(body: NotifReadIn):
+    n = push.mark_read(store, body.ids, body.all)
+    return {"marked": n, "unread": push.unread(store)}
+
+
 @app.post("/api/push/test", dependencies=[Depends(auth)])
 def push_test():
     if not store.get_setting("push_subs", []):
         raise HTTPException(409, "알림을 켠 기기가 없습니다. 먼저 '이 기기에서 알림 켜기'를 누르세요.")
-    r = push.send(store, "Autobull", "시험 알림입니다. 이렇게 신호와 모투 소식이 옵니다.", tab="more", tag="test")
+    r = push.send(store, "시험 알림", "이렇게 신호·키움 자동·모투 소식이 옵니다. 누르면 해당 화면으로 가요.", tab="more", tag="test")
     if not r["sent"]:
         raise HTTPException(502, "보내지 못했습니다: " + "; ".join(r["errors"] or ["기기 구독이 끝났습니다. 알림을 다시 켜 주세요."]))
     return r
@@ -1429,8 +1451,7 @@ def _push_tick(now: dt.datetime | None = None) -> list[str]:
             continue
         if not (7 <= now.hour < 23):
             continue
-        md = f"{as_of[5:7]}/{as_of[8:10]}"
-        results = []
+        # 오늘 신호: 전략마다 따로 (제목 '[ 오늘 신호 - 전략 ]', 한 줄에 한 종목 · 누르면 그 전략의 오늘 신호)
         for sid in pf["signals"]:
             strat = store.get(sid)
             if not strat:
@@ -1439,21 +1460,23 @@ def _push_tick(now: dt.datetime | None = None) -> list[str]:
                 spec = parse_text(strat["text"])
                 if _strategy_dataset(spec) != ds:
                     continue
-                rows = runner.scan(spec, 1)["rows"]
+                rows = [r for r in runner.scan(spec, 1)["rows"] if r["signal_date"] == as_of]
             except Exception:  # noqa: BLE001 — 전략 하나가 깨져도 나머지는 보낸다
                 continue
-            results.append((strat["name"], [r for r in rows if r["signal_date"] == as_of]))
-        body = push.signal_text(results, pf["signals_empty"])
-        if body:
-            title = f"{md} 신호 · {DATASETS[ds]['label'].split(' ')[0]}"
-            push.send(store, title, body, tab="run", tag=f"signals-{ds}")
+            if not rows and not pf["signals_empty"]:
+                continue
+            title = f"[ 오늘 신호 - {push.short_name(strat['name'], spec)} ]"
+            push.send(store, title, push.signal_body(rows, spec),
+                      tab="run", tag=f"signal-{sid}-{as_of}", kind="signal", link=f"#run/scan/{sid}",
+                      color=push.strategy_color(store, sid, strat["name"], spec))
             sent_titles.append(title)
         if pf["paper"]:
             done = set(st["sent"])
             fresh = [it for it in _paper_news_items(ds)[0] if push.news_key(it) not in done and it["date"] >= prev]
             if fresh:
-                title = f"{md} 모투 소식 {len(fresh)}건"
-                push.send(store, title, push.news_text(fresh), tab="paper", tag=f"paper-{ds}")
+                title = f"[ 모투 소식 {len(fresh)}건 ]"
+                push.send(store, title, push.news_text(fresh), tab="paper", tag=f"paper-{ds}-{as_of}", kind="info",
+                          link="#paper")
                 sent_titles.append(title)
                 st["sent"] += [push.news_key(it) for it in fresh]
         st["asof"][ds] = as_of
@@ -1479,11 +1502,11 @@ def _macro_tick(now: dt.datetime | None = None) -> str | None:
     if cur["on"] == st["unemp"] or not (7 <= now.hour < 23):
         return None
     if cur["on"]:
-        title = "⚠ 미국 실업률 경고 켜짐"
-        body = (f"{cur['month']} 실업률 {cur['rate']:.1f}% · 3개월 평균이 1년 저점보다 +{cur['gap']:.2f}%p. "
-                "과거엔 큰 하락장이 온 경우가 많았어요(1990·2001·2008·2020). 적립은 계속, QLD·비트코인 비중은 늘리지 말고 상한 규칙을 지키세요.")
+        title = "[ 미국 실업률 경고 켜짐 ]"
+        body = (f"{cur['month']} 실업률 {cur['rate']:.1f}% · 3개월 평균이 1년 저점보다 +{cur['gap']:.2f}%p\n"
+                "적립은 계속, QLD·비트코인 비중은 늘리지 말고 상한 규칙 지키기")
     else:
-        title = "미국 실업률 경고 꺼짐"
+        title = "[ 미국 실업률 경고 꺼짐 ]"
         body = f"{cur['month']} 실업률 {cur['rate']:.1f}% · 1년 저점 대비 +{cur['gap']:.2f}%p로 내려왔어요."
     push.send(store, title, body, tab="market", tag="macro-unemp")
     store.set_setting("macro_alert", {**st, "unemp": cur["on"], "month": cur["month"]})
@@ -1509,9 +1532,9 @@ def _server_tick(now: dt.datetime | None = None) -> str | None:
         parts.append(f"업데이트 {u['updates']}개" + (f"(보안 {u['security']})" if u["security"] else ""))
     if u["reboot"]:
         parts.append("재시작 필요")
-    title = "서버 점검 · " + " · ".join(parts)
-    body = ("주말이라 지금 하기 좋아요. Termius 에서: sudo apt update && sudo apt upgrade -y"
-            + (" → 끝나면 sudo reboot" if u["reboot"] else " (끝에 'restart required' 가 보이면 sudo reboot)"))
+    title = "[ 서버 점검 · " + " · ".join(parts) + " ]"
+    body = ("Termius: sudo apt update && sudo apt upgrade -y"
+            + (" → sudo reboot" if u["reboot"] else " ('restart required' 면 sudo reboot)"))
     push.send(store, title, body, tab="more", tag="server-update")
     return title
 
@@ -1891,7 +1914,7 @@ def _auto():
         from ..broker import kiwoom
 
         _AUTO = autotrade.Auto(store, kiwoom, loaded.get,
-                               lambda title, body: push.send(store, title, body, tab="auto"), parse_text)
+                               lambda title, body, **kw: push.send(store, title, body, tab="auto", **kw), parse_text)
     return _AUTO
 
 
@@ -2149,7 +2172,7 @@ def _watch():
         from ..broker import kiwoom
 
         _WATCH = watch.Watch(store, kiwoom, loaded.get,
-                             lambda title, body: push.send(store, title, body, tab="auto"), parse_text)
+                             lambda title, body, **kw: push.send(store, title, body, tab="auto", **kw), parse_text)
     return _WATCH
 
 

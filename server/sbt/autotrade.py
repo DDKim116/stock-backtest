@@ -23,6 +23,7 @@ import threading
 import time
 from typing import Callable
 
+from . import push
 from .api.store import _lock
 from .autotrade_etf import BUY_FROM as ETF_BUY_FROM, BUY_UNTIL as ETF_BUY_UNTIL, PRE_FROM, PRE_UNTIL, \
     WAIT_UNTIL, EtfMixin, etf_norm
@@ -100,7 +101,7 @@ def next_trading_day(d: dt.date) -> dt.date:
 class Auto(EtfMixin):
     def __init__(self, store, kw, get_runner: Callable, notify: Callable[[str, str], None],
                  parse_text: Callable, log_print=print):
-        self.store, self.kw, self.get_runner, self.notify, self.parse_text = store, kw, get_runner, notify, parse_text
+        self.store, self.kw, self.get_runner, self._notify_fn, self.parse_text = store, kw, get_runner, notify, parse_text
         self.print = log_print
         self.lock = threading.Lock()
         self._expect: dict = {}
@@ -163,6 +164,17 @@ class Auto(EtfMixin):
                         db.execute(f"ALTER TABLE {table} ADD COLUMN {c} {typ}")
             db.commit()
         self._etf_init()
+
+    # ------------------------------------------------------------ 알림
+    def notify(self, title: str, body: str, link: str = "#auto") -> None:
+        """휴대폰 알림 + 알림함. 종류: 경고(⚠·확인 필요 등) = 빨강, 그 밖은 계좌 모드 색 (모의 = 보라 · 실투 = 꿀색).
+        제목은 '[ 짧은 분류 ]' 로 (push.fmt_title), 누르면 link (기본: 매매 → 키움 자동)."""
+        try:
+            mode = self.settings().get("account", "mock")
+        except Exception:  # noqa: BLE001
+            mode = "mock"
+        kind = "warn" if push.is_warn(title) else ("auto_real" if mode == "real" else "auto_mock")
+        push.call(self._notify_fn, push.fmt_title(title), body, kind=kind, link=link)
 
     # ------------------------------------------------------------ 저장
     def _q(self, sql: str, args=()) -> list[dict]:
@@ -712,14 +724,17 @@ class Auto(EtfMixin):
                 self._set_state(last_plan={**lp, "count": lp.get("count", 0) + n, "per": {**lp.get("per", {}), **per}})
             else:
                 self._set_state(last_plan={"trade_date": t.isoformat(), "signal_date": as_of, "count": n, "per": per})
-        md = f"{t.month}/{t.day}"
-        if n:
-            names = ", ".join(r["name"] for r in out[:4]) + (f" 외 {n - 4}" if n > 4 else "")
-            split = " · ".join(f"{k} {v}" for k, v in per.items() if v)
+        # 전략마다 따로: '[ v2b-모의 후보알림 ]' + 종목 · 08:45 까지 승인 (누르면 키움 자동의 승인 목록)
+        ml = "실투" if s.get("account") == "real" else "모의"
+        for sname in dict.fromkeys(r["strategy"] for r in out):
+            rows = [r for r in out if r["strategy"] == sname]
+            names = ", ".join(r["name"] for r in rows[:4]) + (f" 외 {len(rows) - 4}" if len(rows) > 4 else "")
+            short = next((push.short_name(sname, self.parse_text(x["text"])) for x in [self.store.get(st["id"]) for st in strats]
+                          if x and x["name"] == sname), sname[:12])
             if s["mode"] == "approve":
-                self.notify(f"{md} 매수 후보 {n}종목 · 승인 필요", f"{split}\n{names}\n08:45 까지 앱(매매 → 키움 자동)에서 승인하세요")
+                self.notify(f"[ {short}-{ml} 후보알림 ]", f"{names}\n08:45 까지 승인", link="#auto/plans")
             else:
-                self.notify(f"{md} 자동 매수 예정 {n}종목", f"{split}\n{names}\n08:50 에 주문합니다")
+                self.notify(f"[ {short}-{ml} 매수예정 ]", f"{names}\n08:50 자동 주문", link="#auto/plans")
         return out
 
     # ------------------------------------------------------------ 주문
@@ -754,7 +769,7 @@ class Auto(EtfMixin):
         self.log(now, f"⚠ 확인 필요 · {pos['name']}: {why}")
         if self._warn(now, f"check:{pos['code']}"):
             self.notify(f"⚠ 확인 필요 · {pos['name']}",
-                        f"{why}\n키움 앱에서 주문·잔고를 확인한 뒤 앱에서 '다시 관리' 또는 '정리됨'을 눌러 주세요 (그전까지 자동 매매가 손대지 않음)")
+                        f"{why}\n키움 앱에서 확인 뒤 앱에서 '다시 관리'·'정리됨' 누르기 (그전까지 손대지 않음)")
 
     def _place_buys(self, now: dt.datetime, today: str, mode: str, wait_etf: bool = False) -> None:
         """wait_etf: ETF 매도 체결을 기다리는 중 — 돈이 모자란 후보는 건너뛰지 않고 '기다림'으로 둔다 (체결 확인 뒤 다시)."""
@@ -814,10 +829,10 @@ class Auto(EtfMixin):
             self._late_note(now, mode, placed_codes)
         if placed:
             self.log(now, "매수 주문: " + ", ".join(placed))
-            self.notify(f"매수 주문 {len(placed)}건", ", ".join(placed[:6]) + " · 지정가")
+            self.notify(f"매수 주문 {len(placed)}건", ", ".join(placed[:4]) + (f" 외 {len(placed) - 4}" if len(placed) > 4 else "") + " · 지정가")
         if unsure:
             self.notify(f"⚠ 매수 주문 결과 확인 중 {len(unsure)}건",
-                        ", ".join(unsure[:6]) + " · 키움 응답이 없어 다시 내지 않고 체결 내역으로 확인합니다")
+                        ", ".join(unsure[:4]) + "\n다시 내지 않고 체결 내역으로 확인 중 · 키움 앱에서 확인하기")
 
     def _late_note(self, now: dt.datetime, mode: str, plans: list[dict]) -> None:
         """장 시작 뒤에 낸 매수(ETF 판 돈을 기다렸다가 등): 지금 가격이 시초가보다 얼마나 다른지 기록 (백테스트는 시초가 매수)."""
@@ -1046,7 +1061,7 @@ class Auto(EtfMixin):
             if alert:
                 self.log(now, f"⚠ {reason} 매도 멈춤 {name}: {why} — 키움 앱에서 이 종목의 미체결 목표가 주문을 확인·취소해 주세요")
                 self.notify(f"⚠ {reason} 매도 멈춤 · {name}",
-                            f"{why} 팔지 않았습니다 (다른 주식까지 팔리지 않게). 키움 앱에서 목표가 주문을 확인·취소해 주세요")
+                            f"{why} 팔지 않음 (다른 주식까지 팔리지 않게)\n키움 앱에서 목표가 주문 확인·취소하기")
             self._set_state(last_error=f"{now.isoformat(timespec='seconds')} {reason} 매도 미룸 {name}: {why}")
             return False
         for k in ("cancel", "short"):
@@ -1108,7 +1123,7 @@ class Auto(EtfMixin):
             # 숨은 목표가 주문 때문에 막힌 것일 수 있다 → 10분 침묵 없이 처음 한 번은 바로 알린다
             self.log(now, f"⚠ {reason} 매도가 '매도가능수량 부족'으로 막힘 {name} — 키움 앱에서 미체결 목표가 주문을 취소해 주세요")
             self.notify(f"⚠ {reason} 매도 막힘 · {name}",
-                        "'매도가능수량 부족'으로 매도가 막혔습니다. 키움 앱에서 이 종목의 미체결 목표가(매도) 주문이 남아 있으면 취소해 주세요")
+                        "매도가능수량 부족\n키움 앱에서 남은 미체결 목표가(매도) 주문 취소하기")
         elif self._once(now, f"sell:{pos['id']}:{reason}"):
             self.log(now, f"{reason} 매도 주문 실패 {name}: {err}")
             if not blocked:  # 막힘 알림은 그날 이미 보냈다
@@ -1525,7 +1540,7 @@ class Auto(EtfMixin):
                               f"{r['held'] - r['qty']}주 · 남는 {r['qty']}주는 규칙 없이 방치됩니다 — 키움 앱에서 확인하세요")
         if new:
             self.notify(f"⚠ 키움 잔고 불일치 {len(new)}종목",
-                        ", ".join(f"{r['name']} {r['qty']}주" for r in new[:6]) + " · 앱 규칙 없이 방치된 주식 (키움 앱에서 확인)")
+                        ", ".join(f"{r['name']} {r['qty']}주" for r in new[:4]) + "\n앱 규칙 밖 주식 · 키움 앱에서 확인하기")
         self._set_state(untracked=rows, untracked_at=now.isoformat(timespec="seconds"))
 
     def _reconcile(self, now: dt.datetime, mode: str, ex: dict | None = None, force: bool = False) -> None:
@@ -1751,8 +1766,7 @@ class Auto(EtfMixin):
         gap = (v / pos["stop_price"] - 1) * 100
         self.log(now, f"⚠ 확인 필요 종목 {pos['name']}이 손절선 아래 ({v:,.0f}원 · 손절선 대비 {gap:+.1f}%) — 자동으로 팔지 않습니다")
         self.notify(f"⚠ 손절선 아래 · 확인 필요 {pos['name']}",
-                    f"지금 {v:,.0f}원 (손절 {pos['stop_price']:,.0f}원, {gap:+.1f}%). 확인 필요 상태라 자동으로 팔지 않습니다 — "
-                    "키움 앱에서 확인해 직접 정리해 주세요")
+                    f"지금 {v:,.0f}원 (손절 {pos['stop_price']:,.0f}원, {gap:+.1f}%)\n자동으로 팔지 않음 · 키움 앱에서 확인해 직접 정리하기")
 
     def _trade_dates(self):
         """시세 데이터의 거래일 목록 (패널이 바뀔 때만 다시 계산 — 화면 새로고침마다 수백만 줄을 훑지 않게)."""
@@ -1854,7 +1868,7 @@ class Auto(EtfMixin):
             self.log(now, f"⚠ 하루 손실 한도({pct:g}%) 도달 · {why} → 다음 거래일 매수를 하루 쉽니다 "
                           "(보유 종목의 목표·손절·기간만료는 계속, 그다음 날부터 저절로 다시 삽니다)")
             self.notify("⚠ 하루 손실 한도 도달 · 다음 거래일 매수 쉼",
-                        f"{why}\n보유 종목 규칙은 계속 · 하루 쉰 뒤 저절로 다시 삽니다 (바로 다시 사려면 앱에서 '켜기')")
+                        f"{why}\n하루 쉬고 저절로 다시 삼 · 바로 사려면 앱에서 '켜기'")
 
     def _buy_paused(self, now: dt.datetime, tstr: str) -> bool:
         """손실 한도로 오늘 매수를 쉬어야 하면 후보를 '건너뜀'으로 표시하고 True (멈춘 뒤 첫 매수 시각 한 번만)."""
@@ -1924,8 +1938,8 @@ class Auto(EtfMixin):
         names = [p["name"] for p in self.positions("active") if p["status"] == "check"]
         names += [p["name"] for p in self._q("SELECT name FROM at_plans WHERE status = 'check'")]
         if names and self._warn(now, f"check-remind:{slot}"):
-            self.notify(f"⚠ 확인 필요 {len(names)}종목 — 앱에서 정리해 주세요",
-                        ", ".join(names[:6]) + " · 키움 앱에서 확인한 뒤 앱(매매 → 키움 자동)에서 정리 버튼을 눌러 주세요")
+            self.notify(f"⚠ 확인 필요 {len(names)}종목",
+                        ", ".join(names[:4]) + "\n키움 앱 확인 뒤 앱에서 정리 버튼 누르기")
 
     def _due(self, now: dt.datetime, overdue: bool) -> list[dict]:
         """기간이 찬(overdue=True 면 이미 지난) 보유 종목. held 에 보유 거래일 수를 붙여 준다."""
@@ -2194,7 +2208,7 @@ class Auto(EtfMixin):
                     and st.get("remind") != tstr):
                 waiting = [p for p in self.plans(tstr) if p["status"] == "proposed"]
                 if waiting:
-                    self.notify(f"승인 대기 {len(waiting)}종목", "08:45 까지 승인하지 않으면 오늘은 사지 않습니다")
+                    self.notify(f"승인 대기 {len(waiting)}종목", "08:45 까지 승인 안 하면 오늘은 안 삼", link="#auto/plans")
                 self._set_state(remind=tstr)
         if t >= APPROVE_UNTIL:  # 승인 시간이 지난 '승인 대기' 후보 정리 (늦게 만든 후보 포함)
             for p in self._q("SELECT id FROM at_plans WHERE status = 'proposed' AND trade_date <= ?", (tstr,)):

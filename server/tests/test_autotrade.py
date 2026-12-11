@@ -183,7 +183,7 @@ def test_week(env):
     a.tick(T(23, 20, 15))
     plans = a.plans("2026-10-26")
     assert [p["code"] for p in plans] == ["000004", "000002", "000001"]
-    assert all(p["status"] == "proposed" for p in plans) and "승인 필요" in sent[-1][0]
+    assert all(p["status"] == "proposed" for p in plans) and sent[-1][0] == "[ v2b-모의 후보알림 ]" and "08:45 까지 승인" in sent[-1][1]
     p4, p2, p1 = plans
     assert p1["qty"] == 500 and p1["limit_price"] == 10_500  # 500만 / 1만, 종가 +5%
     a.tick(T(23, 20, 16))
@@ -259,7 +259,7 @@ def test_target_and_disable(env):
     runner.rows["2026-10-23"] = [{"code": "000009", "name": "마", "signal_date": "2026-10-23", "close": 10_000, "value": 1e9}]
     a.set_settings(mode="auto")
     a.tick(T(23, 20, 15))
-    assert a.plans("2026-10-26")[0]["status"] == "approved" and "자동 매수 예정" in sent[-1][0]
+    assert a.plans("2026-10-26")[0]["status"] == "approved" and sent[-1][0] == "[ v2b-모의 매수예정 ]"
     a.tick(T(26, 8, 50))
     b = kw.find(side="buy")[0]
     kw.fill(b, 10_100)

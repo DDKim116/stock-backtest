@@ -198,9 +198,14 @@ def test_push_flow(client, monkeypatch):
     app_mod.store.set_setting("push_state", st)
     assert app_mod._push_tick(dt.datetime(2026, 10, 17, 2, 0)) == []  # 새벽에는 기다린다
     titles = app_mod._push_tick(evening)
-    md = f"{as_of[5:7]}/{as_of[8:10]}"
-    assert titles[0] == f"{md} 신호 · 데모" and "알림 시험" in sent[0]["body"]
-    assert any("모투 소식" in t for t in titles) and sent[-1]["tab"] == "paper"
+    # 전략마다 따로 · 중간값 지정가 전략이라 제목에 '중간값', 라임 아이콘, 누르면 그 전략의 오늘 신호
+    assert titles[0] == "[ 오늘 신호 - 중간값 ]" and sent[0]["link"] == f"#run/scan/{sid}"
+    assert sent[0]["icon"] == "/notif/lime.png" and sent[0]["kind"] == "signal" and sent[0]["tag"].startswith(f"signal-{sid}-")
+    assert any("모투 소식" in t for t in titles) and sent[-1]["tab"] == "paper" and sent[-1]["link"] == "#paper"
+    # 알림함에도 남는다 (보낸 것 모두)
+    inbox = client.get("/api/notifications").json()
+    assert inbox["unread"] >= 3 and inbox["items"][0]["title"].startswith("[ 모투 소식")
+    assert client.post("/api/notifications/read", json={"all": True}).json()["unread"] == 0
     assert app_mod._push_tick(evening) == []  # 같은 날 데이터는 한 번만
 
     client.post("/api/push/unsubscribe", json={"endpoint": sub["endpoint"]})

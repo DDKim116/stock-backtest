@@ -72,10 +72,12 @@ export default function AutoTrade({
   onFlash,
   jumpDate,
   onJumpUsed,
+  focus,
 }: {
   onFlash: (m: string) => void;
   jumpDate?: string | null; // 홈 손익 막대에서 고른 날 → 달력의 그날로
   onJumpUsed?: () => void;
+  focus?: { to: "plans" | "watch" | "top"; n: number } | null; // 알림을 눌러 왔을 때 보여 줄 곳 (승인 목록 · 감시 카드)
 }) {
   const [v, setV] = useCachedState<AutoView | null>("auto.v", null);
   const [err, setErr] = useState<string | null>(null);
@@ -92,6 +94,25 @@ export default function AutoTrade({
   useEffect(() => {
     if (jumpDate) onJumpUsed?.(); // 한 번 쓰면 비운다 (다시 매매 탭에 와도 '오늘'부터)
   }, [jumpDate, onJumpUsed]);
+  // 알림 → 이 화면: 후보·주문·체결·경고는 '오늘'(후보면 승인 목록 칸으로), 장중 감시는 감시 카드가 있는 '설정'으로
+  useEffect(() => {
+    if (!focus) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- 알림을 누를 때마다 한 번
+    setView(focus.to === "watch" ? "settings" : "today");
+    const id = focus.to === "plans" ? "auto-plans" : focus.to === "watch" ? "auto-watch" : null;
+    if (!id) return void window.scrollTo({ top: 0 });
+    let k = 0;
+    const tryIt = () => {
+      const el = document.getElementById(id);
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "start" });
+        if (k < 99) setTimeout(() => document.getElementById(id)?.scrollIntoView({ block: "start" }), 700); // 위 칸이 늦게 채워져 밀린 만큼 한 번 더
+        k = 99;
+      } else if (++k < 30) setTimeout(tryIt, 150);
+    };
+    const t = setTimeout(tryIt, 80);
+    return () => clearTimeout(t);
+  }, [focus]);
   const daily = useDaily(view === "calendar");
   // 달력에서 연 전체 화면 차트: 그날 목록 안에서 이전/다음
   const [calChart, setCalChart] = useState<{ list: CalEntry[]; at: number } | null>(null);
@@ -324,7 +345,9 @@ export default function AutoTrade({
               {!wide && (
                 <>
                   <AutoCompare />
-                  <WatchCard onFlash={onFlash} />
+                  <div id="auto-watch" className="scroll-mt-4">
+                    <WatchCard onFlash={onFlash} />
+                  </div>
                 </>
               )}
               <div>
@@ -380,7 +403,9 @@ export default function AutoTrade({
             {view === "settings" && (
               <>
                 {roomy && <AutoCompare />}
-                <WatchCard onFlash={onFlash} />
+                <div id="auto-watch" className="scroll-mt-4">
+                  <WatchCard onFlash={onFlash} />
+                </div>
               </>
             )}
           </aside>
@@ -662,7 +687,7 @@ function Candidates({ ctx, sel, onPick }: { ctx: Ctx; sel: Key | null; onPick: (
   // 지정가 전략 안내: 후보가 있는 지정가 전략마다
   const limitNotes = v.strategies.filter((x) => x.rules.entry === "limit" && plans.some((p) => (p.strategy_id ?? v.strategies[0]?.id) === x.id));
   return (
-    <section className="rounded-xl border border-border bg-card px-3 pb-1 pt-2.5 text-sm" aria-label="매수 후보">
+    <section id="auto-plans" className="scroll-mt-4 rounded-xl border border-border bg-card px-3 pb-1 pt-2.5 text-sm" aria-label="매수 후보">
       <div className="mb-1 flex items-center justify-between gap-2">
         <h3 className="font-semibold">
           매수 후보 <span className="tabular text-muted">{plans.length}</span>

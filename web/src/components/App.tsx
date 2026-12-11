@@ -28,6 +28,7 @@ import AutoTrade from "./AutoTrade";
 import Lab from "./Lab";
 import Calendar from "./Calendar";
 import { syncThemeColor } from "@/lib/theme";
+import { InboxButton, InboxSheet, markRead, useUnread } from "./Inbox";
 import { Explain, ExplainToggle, Swap } from "./ui/Info";
 
 type Tab = "today" | "run" | "explore" | "journal" | "auto" | "paper" | "market" | "calendar" | "lab" | "saved" | "more";
@@ -135,6 +136,11 @@ export default function App() {
   const [dataset, setDataset] = useState("kr");
   const [needLogin, setNeedLogin] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  // 알림함 · 알림을 눌러 온 이동 대상 (#run/scan/12 · #auto/plans · #more/keys …)
+  const [inboxOpen, setInboxOpen] = useState(false);
+  const [unread, setUnread] = useUnread(!needLogin);
+  const [autoFocus, setAutoFocus] = useState<{ to: "plans" | "watch" | "top"; n: number } | null>(null);
+  const [pendingLink, setPendingLink] = useState<string | null>(null);
 
   const loadDatasets = useCallback(async () => {
     try {
@@ -171,25 +177,35 @@ export default function App() {
         setTab(ss.tab);
         if (ss.result || ss.scan) setRestoredAt(ss.savedAt);
       }
+      // 알림을 눌러 열었으면 주소에 '?n=<알림 id>#<이동 대상>' — 읽음 처리하고, 이동은 데이터셋을 읽은 뒤에
+      const n = Number(new URLSearchParams(window.location.search).get("n"));
+      if (n > 0) markRead([n]).then((u) => u != null && setUnread(u));
       const h = hashTab();
-      if (h) {
-        setTab(h);
-        history.replaceState(null, "", window.location.pathname);
-      }
+      const link = window.location.hash;
+      if (h) setTab(h);
+      else if (link.length > 1) setPendingLink(link);
+      if (h || link.length > 1 || n > 0) history.replaceState(null, "", window.location.pathname);
       setRestored(true);
     });
-  }, []);
+  }, [setUnread]);
 
   // 앱이 열려 있을 때 알림을 누르면 서비스 워커가 탭 이름을 보내 준다
   useEffect(() => {
     if (!("serviceWorker" in navigator)) return;
     const on = (e: MessageEvent) => {
+      if (e.data?.type === "open-link") {
+        // 새 알림: 그 알림만 읽음 처리하고 해당 화면으로
+        const id = Number(e.data.id);
+        if (id > 0) markRead([id]).then((u) => u != null && setUnread(u));
+        if (e.data.link) setPendingLink(String(e.data.link));
+        return;
+      }
       const t = e.data?.type === "open-tab" ? (e.data.tab as Tab) : null;
       if (t && TAB_KEYS.includes(t)) setTab(t);
     };
     navigator.serviceWorker.addEventListener("message", on);
     return () => navigator.serviceWorker.removeEventListener("message", on);
-  }, []);
+  }, [setUnread]);
 
   // 바뀔 때마다 저장 (0.5초 모아서)
   useEffect(() => {
@@ -313,6 +329,73 @@ export default function App() {
     );
   }, [tab, restoredAt, scan, running, dataset, datasets]);
 
+  // ---------------------------------------------------------------- 알림 → 해당 화면
+  // 넣을 곳이 늦게 그려질 수 있어 잠깐 기다렸다가 (찾으면 한 번만) 그 칸으로
+  const scrollToId = (id: string) => {
+    let k = 0;
+    const tryIt = () => {
+      const el = document.getElementById(id);
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "start" });
+        if (k < 99) setTimeout(() => document.getElementById(id)?.scrollIntoView({ block: "start" }), 700); // 위 칸이 늦게 채워져 밀린 만큼 한 번 더
+        k = 99;
+      } else if (++k < 30) setTimeout(tryIt, 150);
+    };
+    setTimeout(tryIt, 60);
+  };
+  // 오늘 신호 알림: 그 전략(id)의 '오늘 신호'를 그 전략 시장의 데이터로 바로 계산 (doScan 세대 규칙 그대로)
+  const scanLinked = async (sid: number) => {
+    setTab("run");
+    try {
+      const st = (await api<Strategy[]>("/api/strategies")).find((x) => x.id === sid);
+      if (!st) {
+        flash("그 전략을 찾지 못했어요 (지웠을 수 있어요)");
+        return;
+      }
+      const r = await api<{ spec: Spec }>("/api/parse", { body: { text: st.text } });
+      const named = { ...r.spec, name: st.name };
+      const fits = (d: DatasetInfo) => d.ready && named.universe.markets.every((m) => d.markets.includes(m));
+      const ds = datasets.find((d) => fits(d) && !d.synthetic) ?? datasets.find(fits) ?? datasets.find((d) => d.name === dataset);
+      if (ds && ds.name !== dataset) {
+        setDataset(ds.name);
+        writeLS(KEY_DATASET, ds.name);
+      }
+      const fitted = ds ? fitToDataset(named, ds) : named;
+      setSpec(fitted);
+      await doScan(fitted, ds?.name ?? dataset);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+  const go = (link: string) => {
+    const [head, a, b] = link.replace(/^#/, "").split("/");
+    if (head === "run" && a === "scan" && Number(b) > 0) return void scanLinked(Number(b));
+    if (head === "auto") {
+      setTab("auto");
+      setAutoFocus({ to: a === "plans" ? "plans" : a === "watch" ? "watch" : "top", n: Date.now() });
+      return;
+    }
+    if (head === "more") {
+      setTab("more");
+      if (a) scrollToId(`more-${a}`);
+      return;
+    }
+    if (TAB_KEYS.includes(head as Tab)) setTab(head as Tab);
+  };
+  const goRef = useRef(go);
+  useEffect(() => {
+    goRef.current = go;
+  });
+  // 알림으로 들어온 이동: 오늘 신호는 데이터셋 목록을 읽은 뒤에 (그 전략 시장의 데이터를 고르려고)
+  useEffect(() => {
+    if (!restored || !pendingLink) return;
+    if (pendingLink.startsWith("#run/scan") && datasets.length === 0) return;
+    const l = pendingLink;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- 한 번 쓰면 비운다
+    setPendingLink(null);
+    goRef.current(l);
+  }, [restored, pendingLink, datasets]);
+
   const save = async (s: Spec) => {
     const name = prompt("저장할 이름", s.name || "") ?? "";
     if (!name.trim()) return;
@@ -396,6 +479,8 @@ export default function App() {
             </select>
           </div>
         )}
+          {/* 알림함 (안 읽은 개수) */}
+          {!needLogin && <InboxButton count={unread} onOpen={() => setInboxOpen(true)} />}
           {/* 설명 글 간단히 / 자세히 (이 기기에 기억) */}
           <ExplainToggle />
         </div>
@@ -623,7 +708,7 @@ export default function App() {
             </span>
           </div>
           {/* 장중 실시간 감시(WatchCard)는 키움 자동 화면의 '설정'으로 옮김 */}
-          <AutoTrade onFlash={flash} jumpDate={calJump} onJumpUsed={clearCalJump} />
+          <AutoTrade onFlash={flash} jumpDate={calJump} onJumpUsed={clearCalJump} focus={autoFocus} />
         </div>
       )}
       {!needLogin && tab === "paper" && (
@@ -647,10 +732,24 @@ export default function App() {
       {!needLogin && tab === "calendar" && <Calendar />}
       {tab === "more" && (
         <div className="space-y-8">
-          <Settings onSaved={loadDatasets} />
-          {!needLogin && <ExpirySettings />}
-          {!needLogin && <PushSettings />}
-          {!needLogin && <BrokerSettings />}
+          <div id="more-server" className="scroll-mt-4">
+            <Settings onSaved={loadDatasets} />
+          </div>
+          {!needLogin && (
+            <div id="more-expiry" className="scroll-mt-4">
+              <ExpirySettings />
+            </div>
+          )}
+          {!needLogin && (
+            <div id="more-push" className="scroll-mt-4">
+              <PushSettings />
+            </div>
+          )}
+          {!needLogin && (
+            <div id="more-keys" className="scroll-mt-4">
+              <BrokerSettings />
+            </div>
+          )}
           {!needLogin && <DartSettings />}
           {!needLogin && <FredSettings />}
           {!needLogin && <EcosSettings />}
@@ -677,6 +776,7 @@ export default function App() {
       )}
 
       {notes && <Notes onClose={() => setNotes(false)} />}
+      {inboxOpen && <InboxSheet onClose={() => setInboxOpen(false)} onGo={(l) => setPendingLink(l)} onUnread={setUnread} />}
 
       {toast && (
         <div className="fixed inset-x-0 bottom-24 z-40 fold:bottom-8 mx-auto w-fit rounded-full bg-foreground px-4 py-2 text-sm text-background">

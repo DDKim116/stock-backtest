@@ -126,12 +126,14 @@ class Watch:
         today = now.date().isoformat()
         st = self._day(today)
         sent = set(st["sent"])
-        msgs: list[tuple[str, str]] = []
+        msgs: list[tuple[str, str, int, str]] = []
+        names = {it["sid"]: it["strategy"] for it in items}
 
         def fire(k: str, kind: str, title: str, body: str):
             if f"{k}:{kind}" not in sent:
                 sent.add(f"{k}:{kind}")
-                msgs.append((title, body))
+                sid = int(k.split(":")[0])
+                msgs.append((title, body, sid, names.get(sid, "")))
 
         for it in items:
             p = self.prices.get(it["code"])
@@ -165,5 +167,8 @@ class Watch:
                          f"{it['strategy']}\n백테스트 규칙으로는 오늘 종가에 정리합니다 (현재 {p:,.0f}원, {(p / entry - 1) * 100:+.2f}%)")
         st["sent"] = sorted(sent)
         self.store.set_setting("watch_state", st)
-        for title, body in msgs:
-            self.notify(title, body)
+        from . import push
+
+        for title, body, sid, name in msgs:  # 장중 감시: 그 전략 색 · 누르면 키움 자동의 감시 카드
+            push.call(self.notify, f"[ 감시 · {title} ]", body, kind="watch", color=push.strategy_color(self.store, sid, name),
+                      link="#auto/watch")
