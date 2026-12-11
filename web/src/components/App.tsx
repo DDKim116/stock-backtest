@@ -120,6 +120,9 @@ export default function App() {
   // 복원한 '오늘 신호'가 서버 최신 데이터보다 오래됐을 때 자동 다시 계산: 진행 중이면 최신 날짜, 실패하면 짧은 오류
   const [autoScan, setAutoScan] = useState<{ state: "running" | "failed"; end: string; msg?: string } | null>(null);
   const autoTried = useRef<string | null>(null); // 이 세션에서 한 번 본 '데이터셋|신호 기준일' (무한 반복·중복 방지)
+  // 실행 세대: 검증·오늘 신호를 시작할 때마다 1 올린다. 끝났을 때 세대가 바뀌었으면(그 뒤 다른 실행이 시작됨) 결과를 버린다
+  // → 늦게 끝난 옛 요청이 새 결과를 덮거나, 먼저 끝난 쪽이 버튼을 일찍 켜는 일이 없다
+  const gen = useRef(0);
   const clearPrefill = useCallback(() => setJournalPrefill(null), []);
   // 홈 손익 막대 → 매매 탭 키움 자동 달력의 그날
   const [calJump, setCalJump] = useState<string | null>(null);
@@ -214,10 +217,13 @@ export default function App() {
   };
 
   const run = async (s: Spec, keepSweep = false) => {
+    const my = ++gen.current; // 진행 중인 자동 다시 계산·옛 요청은 버려진다
     setRunning(true);
     setError(null);
+    setAutoScan(null);
     try {
       const r = await api<RunResult>("/api/run", { body: { dataset, spec: s } });
+      if (my !== gen.current) return;
       if (keepSweep && r.kind === "single") setDetail(r);
       else {
         setRunSpec(s);
@@ -228,20 +234,29 @@ export default function App() {
       }
       setTimeout(() => document.getElementById("results")?.scrollIntoView({ behavior: "smooth" }), 50);
     } catch (e) {
+      if (my !== gen.current) return;
       if (e instanceof ApiError && e.status === 401) setNeedLogin(true);
       setError((e as Error).message);
     } finally {
-      setRunning(false);
+      if (my === gen.current) setRunning(false);
     }
   };
 
   // 오늘 신호: 마지막 거래일 기준으로 조건에 맞는 종목과 주문 상태
-  // auto: 복원한 결과를 최신 데이터로 저절로 다시 계산 — 실패해도 큰 오류 칸 대신 '지난번 결과' 줄에 짧게, 화면도 움직이지 않는다
-  const doScan = async (s: Spec, auto = false): Promise<string | null> => {
+  // ds: 계산할 데이터셋 (클로저의 dataset 에 기대지 않게 부르는 쪽이 넘긴다)
+  // auto: 복원한 결과를 최신 데이터로 저절로 다시 계산 — 실패해도 큰 오류 칸 대신 '지난번 결과' 줄에 짧게, 화면도 움직이지 않는다.
+  //   still(): 결과를 반영하기 직전에 '아직 그 복원 화면 그대로인지' 확인 (아니면 조용히 버림)
+  // 반환: 오류 문구 (성공 또는 버려짐이면 null)
+  const doScan = async (s: Spec, ds: string, auto?: { still: () => boolean }): Promise<string | null> => {
+    const my = ++gen.current;
     setRunning(true);
-    if (!auto) setError(null);
+    if (!auto) {
+      setError(null);
+      setAutoScan(null);
+    }
     try {
-      const r = await api<ScanResult>("/api/scan", { body: { dataset, spec: s } });
+      const r = await api<ScanResult>("/api/scan", { body: { dataset: ds, spec: s } });
+      if (my !== gen.current || (auto && !auto.still())) return null; // 그사이 다른 실행이 시작됐거나 화면이 바뀜
       setScan(r);
       setResult(null);
       setDetail(null);
@@ -250,18 +265,22 @@ export default function App() {
       if (!auto) setTimeout(() => document.getElementById("scan")?.scrollIntoView({ behavior: "smooth" }), 50);
       return null;
     } catch (e) {
+      if (my !== gen.current || (auto && !auto.still())) return null;
       if (e instanceof ApiError && e.status === 401) setNeedLogin(true);
       if (!auto) setError((e as Error).message);
       return (e as Error).message || "오류";
     } finally {
-      setRunning(false);
+      if (my === gen.current) setRunning(false);
     }
   };
 
   // 검증 탭에 들어올 때: 복원한 '오늘 신호'의 기준일보다 서버 데이터가 새로우면 한 번 저절로 다시 계산 (일반 '검증' 복원은 그대로)
   const scanRef = useRef(doScan);
+  // 자동 쪽이 기다리는 동안 화면이 바뀌었는지 보려고 지금 값을 ref 로 (효과에서만 갱신)
+  const live = useRef({ dataset, scan, restoredAt });
   useEffect(() => {
-    scanRef.current = doScan; // 아래 효과가 늘 최신 doScan(지금 데이터셋)을 쓰게 (먼저 실행됨)
+    scanRef.current = doScan; // 아래 효과가 늘 최신 doScan 을 쓰게 (먼저 실행됨)
+    live.current = { dataset, scan, restoredAt };
   });
   useEffect(() => {
     if (tab !== "run" || !restoredAt || !scan || running) return;
@@ -270,13 +289,24 @@ export default function App() {
     const key = `${dataset}|${scan.as_of}`;
     if (autoTried.current === key) return;
     autoTried.current = key; // 확인 요청 전에 적어 둔다 (두 번 불려도 한 번만)
+    const g0 = gen.current;
+    const ds0 = dataset;
+    const scan0 = scan;
+    const at0 = restoredAt;
+    // 그대로인지: 그사이 수동 실행이 없고, 같은 데이터셋·같은 복원 결과를 보고 있음
+    const still = () => {
+      const l = live.current;
+      return l.dataset === ds0 && l.scan === scan0 && l.restoredAt === at0;
+    };
     api<DatasetInfo[]>("/api/datasets").then(
-      (ds) => {
-        const end = ds.find((d) => d.name === dataset)?.meta?.end;
-        if (!end || end <= scan.as_of) return; // 같은 날(또는 모름)이면 그대로
+      (dl) => {
+        if (gen.current !== g0 || !still()) return; // 기다리는 사이 사용자가 직접 실행했거나 화면이 바뀜 → 포기
+        const end = dl.find((d) => d.name === ds0)?.meta?.end;
+        if (!end || end <= scan0.as_of) return; // 같은 날(또는 모름)이면 그대로
         setAutoScan({ state: "running", end });
-        scanRef.current(scan.spec, true).then((err) => {
+        scanRef.current(scan0.spec, ds0, { still }).then((err) => {
           if (err) setAutoScan({ state: "failed", end, msg: err.replace(/\s+/g, " ").slice(0, 60) });
+          else if (!still()) setAutoScan(null); // 버려졌으면 '계산 중' 문구도 지운다
         });
       },
       () => {}, // 최신 날짜를 못 읽으면 지금처럼 '다시 실행' 버튼만
@@ -432,7 +462,7 @@ export default function App() {
             spec={spec}
             setSpec={setSpec}
             onRun={(s) => run(s)}
-            onScan={doScan}
+            onScan={(s) => doScan(s, dataset)}
             dataset={current}
             running={running}
             onSave={save}
@@ -450,7 +480,7 @@ export default function App() {
                 {scan && autoScan?.state === "running" ? (
                   <span className="text-accent">최신 데이터({autoScan.end.slice(5).replace("-", "/")})로 다시 계산 중…</span>
                 ) : scan && autoScan?.state === "failed" ? (
-                  <span className="text-warning">최신 데이터로 다시 계산하지 못했어요 ({autoScan.msg})</span>
+                  <span className="text-warning">최신 데이터로 다시 계산하지 못했어요 ({autoScan.msg}) · &apos;다시 실행&apos;을 눌러 주세요</span>
                 ) : (
                   "그 뒤 데이터가 갱신됐을 수 있어요."
                 )}
@@ -458,7 +488,7 @@ export default function App() {
               <button
                 type="button"
                 disabled={running}
-                onClick={() => (scan ? doScan(scan.spec) : run(runSpec))}
+                onClick={() => (scan ? doScan(scan.spec, dataset) : run(runSpec))}
                 className="shrink-0 rounded-lg border border-accent px-2.5 py-1 font-semibold text-accent disabled:opacity-50"
               >
                 다시 실행
@@ -543,7 +573,7 @@ export default function App() {
               const fitted = current ? fitToDataset(named, current) : named;
               setSpec(fitted);
               setTab("run");
-              await doScan(fitted);
+              await doScan(fitted, dataset);
             } catch (e) {
               setError((e as Error).message);
               setTab("run");
