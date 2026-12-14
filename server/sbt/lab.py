@@ -61,6 +61,9 @@ CATALOG: list[dict] = [
      "conclusion": "VOO 매일 적립은 2010~2016 어느 해에 시작해도 10년 뒤 +91~171%. 월적립에서 QQQ가 S&P500을 매번 이김. "
                    "TQQQ·무한매수법은 낙폭이 −54~−100%로 크고 대부분 QQQ 보유보다 못함.", "minutes": 1},
     # ---- 국장
+    {"cmd": "rsi-bb", "prefix": "rsi-bb", "area": "국장", "title": "RSI 30 회복 매수",
+     "question": "RSI ≤ 30 · 볼린저 하단에 닿았던 종목이 RSI 30 위로 다시 올라오는 날 사면? 240일선 아래 · 역배열일 때, 시총대별로는?",
+     "conclusion": "아직 안 돌려 봄 — 돌리면 결과를 보고 채워요.", "minutes": 3},
     {"cmd": "bull-dip", "prefix": "bull-dip", "area": "국장", "title": "상승장 전용 단타 후보",
      "question": "v2b 가 쉬는 상승장(지수 100일선 위)에 짧게 사고팔 거리가 있나? 상승장 급락주·RSI2 눌림·더블 7·주도주 눌림을 "
                  "지금 앱(v2b + 노는 돈 ETF)에 더하면?",

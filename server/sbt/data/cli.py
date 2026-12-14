@@ -10,6 +10,7 @@
   python -m sbt.data.cli profit-test                # 영업이익 증익·가속·흑자전환 공시 뒤 주가 (상위 100 / 101~300위)
   python -m sbt.data.cli third-touch                # 전고점 세 번째 돌파: 얼마나 먹나 (시총대별)
   python -m sbt.data.cli top30-patterns             # 코스피 시총 30위권 단타: 차트 패턴별 성적
+  python -m sbt.data.cli rsi-bb                     # RSI 30 회복 매수 (볼린저 하단 · 240일선 아래 · 역배열 · 시총대)
   python -m sbt.data.cli bull-dip                   # 상승장 전용 단타 후보 (v2b 쉬는 동안)
   python -m sbt.data.cli v2b-freq                   # v2b 매수 기회 빈도 · 상승장/하락장
   python -m sbt.data.cli laoer-test                 # 라오어 무한매수 · VR 근사 (TQQQ·SOXL·KODEX)
@@ -132,6 +133,8 @@ def main(argv: list[str] | None = None) -> None:
     ie.add_argument("--dataset", default="kr")
     im = sub.add_parser("idle-ma")
     im.add_argument("--dataset", default="kr")
+    rb = sub.add_parser("rsi-bb")
+    rb.add_argument("--dataset", default="kr")
     bd = sub.add_parser("bull-dip")
     bd.add_argument("--dataset", default="kr")
     vf = sub.add_parser("v2b-freq")
@@ -318,6 +321,9 @@ def main(argv: list[str] | None = None) -> None:
     elif a.cmd == "idle-ma":
         from .. import research32
         research32.run_ma(a.dataset)
+    elif a.cmd == "rsi-bb":
+        from .. import research36
+        research36.run(a.dataset)
     elif a.cmd == "bull-dip":
         from .. import research35
         research35.run(a.dataset)
