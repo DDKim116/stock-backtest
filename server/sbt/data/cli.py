@@ -10,6 +10,7 @@
   python -m sbt.data.cli profit-test                # 영업이익 증익·가속·흑자전환 공시 뒤 주가 (상위 100 / 101~300위)
   python -m sbt.data.cli third-touch                # 전고점 세 번째 돌파: 얼마나 먹나 (시총대별)
   python -m sbt.data.cli top30-patterns             # 코스피 시총 30위권 단타: 차트 패턴별 성적
+  python -m sbt.data.cli close-bet                  # 종가 베팅: 그림 조건 + 조합 찾기 (과거에 고르고 2021~ 확인)
   python -m sbt.data.cli open30-fetch [--top 300]   # 개장 후 30분 검증용 키움 5분봉 받기 (저녁 8시 뒤·일요일)
   python -m sbt.data.cli open30-test                # 개장 후 30분 규칙 검증
   python -m sbt.data.cli bigcap-240                 # 대형주 240일선 첫 터치 계좌 (우연인지 · 지금 앱에 더하면)
@@ -137,6 +138,8 @@ def main(argv: list[str] | None = None) -> None:
     ie.add_argument("--dataset", default="kr")
     im = sub.add_parser("idle-ma")
     im.add_argument("--dataset", default="kr")
+    cb = sub.add_parser("close-bet")
+    cb.add_argument("--dataset", default="kr")
     of = sub.add_parser("open30-fetch")
     of.add_argument("--top", type=int, default=300)
     of.add_argument("--force", action="store_true")
@@ -333,6 +336,9 @@ def main(argv: list[str] | None = None) -> None:
     elif a.cmd == "idle-ma":
         from .. import research32
         research32.run_ma(a.dataset)
+    elif a.cmd == "close-bet":
+        from .. import research40
+        research40.run(a.dataset)
     elif a.cmd == "open30-fetch":
         from .. import research39
         research39.fetch(a.top, a.force)
