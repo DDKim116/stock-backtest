@@ -10,6 +10,8 @@
   python -m sbt.data.cli profit-test                # 영업이익 증익·가속·흑자전환 공시 뒤 주가 (상위 100 / 101~300위)
   python -m sbt.data.cli third-touch                # 전고점 세 번째 돌파: 얼마나 먹나 (시총대별)
   python -m sbt.data.cli top30-patterns             # 코스피 시총 30위권 단타: 차트 패턴별 성적
+  python -m sbt.data.cli open30-fetch [--top 300]   # 개장 후 30분 검증용 키움 5분봉 받기 (저녁 8시 뒤·일요일)
+  python -m sbt.data.cli open30-test                # 개장 후 30분 규칙 검증
   python -m sbt.data.cli bigcap-240                 # 대형주 240일선 첫 터치 계좌 (우연인지 · 지금 앱에 더하면)
   python -m sbt.data.cli dip-support                # 고점 −20/30/40% · 120/240일선 첫 터치 반등
   python -m sbt.data.cli rsi-bb                     # RSI 30 회복 매수 (볼린저 하단 · 240일선 아래 · 역배열 · 시총대)
@@ -135,6 +137,10 @@ def main(argv: list[str] | None = None) -> None:
     ie.add_argument("--dataset", default="kr")
     im = sub.add_parser("idle-ma")
     im.add_argument("--dataset", default="kr")
+    of = sub.add_parser("open30-fetch")
+    of.add_argument("--top", type=int, default=300)
+    of.add_argument("--force", action="store_true")
+    sub.add_parser("open30-test")
     bc = sub.add_parser("bigcap-240")
     bc.add_argument("--dataset", default="kr")
     ds_ = sub.add_parser("dip-support")
@@ -327,6 +333,12 @@ def main(argv: list[str] | None = None) -> None:
     elif a.cmd == "idle-ma":
         from .. import research32
         research32.run_ma(a.dataset)
+    elif a.cmd == "open30-fetch":
+        from .. import research39
+        research39.fetch(a.top, a.force)
+    elif a.cmd == "open30-test":
+        from .. import research39
+        research39.analyze()
     elif a.cmd == "bigcap-240":
         from .. import research38
         research38.run(a.dataset)
