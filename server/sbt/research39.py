@@ -76,9 +76,17 @@ def fetch_one(code: str, mode: str = "mock") -> pd.DataFrame:
     return df.sort_values(["d", "t"]).reset_index(drop=True)
 
 
-def fetch(top: int = 300, force: bool = False, log=print) -> None:
+def _busy(now: dt.datetime) -> bool:
+    return now.weekday() < 5 and dt.time(7, 30) <= now.time() <= dt.time(20, 10)
+
+
+def _log(*a) -> None:
+    print(*a, flush=True)  # nohup 으로 파일에 쓸 때도 바로바로 보이게
+
+
+def fetch(top: int = 300, force: bool = False, log=_log) -> None:
     now = dt.datetime.now(KST)
-    busy = now.weekday() < 5 and dt.time(7, 30) <= now.time() <= dt.time(20, 10)
+    busy = _busy(now)
     if busy and not force:
         raise SystemExit("평일 07:30~20:10 에는 자동 매매가 키움을 쓰니 받지 않아요. 저녁 8시 넘어 또는 일요일에 돌려 주세요 "
                          "(꼭 지금 해야 하면 --force).")
@@ -91,6 +99,9 @@ def fetch(top: int = 300, force: bool = False, log=print) -> None:
     t0 = time.time()
     fails = 0
     for i, (code, name) in enumerate(codes, 1):
+        if not force and _busy(dt.datetime.now(KST)):
+            log(f"  {i - 1}/{len(codes)} 에서 멈춤 — 평일 07:30 이 돼서 자동 매매에 키움을 양보해요. 저녁 8시 넘어 다시 돌리면 이어서 받아요")
+            return
         f = out / f"{code}.csv"
         if f.exists() and time.time() - f.stat().st_mtime < 3 * 86400:
             continue
@@ -106,9 +117,8 @@ def fetch(top: int = 300, force: bool = False, log=print) -> None:
         fails = 0
         if len(df):
             df.to_csv(f, index=False)
-        if i % 10 == 0:
-            el = time.time() - t0
-            log(f"  {i}/{len(codes)} · {el / 60:.0f}분 지남")
+        el = time.time() - t0
+        log(f"  {i}/{len(codes)} {code} {name} · {len(df):,}줄 · {el / 60:.0f}분 지남")
     log(f"끝 · {(time.time() - t0) / 60:.0f}분 · 저장 {out}")
 
 
@@ -155,7 +165,7 @@ def days_table(df: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=["d", "pat", "p930", "close", "rng"])
 
 
-def analyze(log=print) -> Path:
+def analyze(log=_log) -> Path:
     files = sorted(_dir().glob("*.csv"))
     if not files:
         raise SystemExit("분봉이 없어요. 먼저 open30-fetch 를 돌려 주세요.")
