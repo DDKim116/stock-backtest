@@ -10,6 +10,7 @@
   python -m sbt.data.cli profit-test                # 영업이익 증익·가속·흑자전환 공시 뒤 주가 (상위 100 / 101~300위)
   python -m sbt.data.cli third-touch                # 전고점 세 번째 돌파: 얼마나 먹나 (시총대별)
   python -m sbt.data.cli top30-patterns             # 코스피 시총 30위권 단타: 차트 패턴별 성적
+  python -m sbt.data.cli bb-box                     # 볼린저 밴드 박스권: 하단 매수 → 중심 반·상단 반 / 전저점+하단 → +5·10%
   python -m sbt.data.cli rsi2-video                 # 래리 코너스 RSI(2) 영상 그대로 (종가 매수 · 5일선 위 종가 매도)
   python -m sbt.data.cli close-bet                  # 종가 베팅: 그림 조건 + 조합 찾기 (과거에 고르고 2021~ 확인)
   python -m sbt.data.cli open30-fetch [--top 300]   # 개장 후 30분 검증용 키움 5분봉 받기 (저녁 8시 뒤·일요일)
@@ -139,6 +140,8 @@ def main(argv: list[str] | None = None) -> None:
     ie.add_argument("--dataset", default="kr")
     im = sub.add_parser("idle-ma")
     im.add_argument("--dataset", default="kr")
+    bb = sub.add_parser("bb-box")
+    bb.add_argument("--dataset", default="kr")
     rv = sub.add_parser("rsi2-video")
     rv.add_argument("--dataset", default="kr")
     cb = sub.add_parser("close-bet")
@@ -339,6 +342,9 @@ def main(argv: list[str] | None = None) -> None:
     elif a.cmd == "idle-ma":
         from .. import research32
         research32.run_ma(a.dataset)
+    elif a.cmd == "bb-box":
+        from .. import research42
+        research42.run(a.dataset)
     elif a.cmd == "rsi2-video":
         from .. import research41
         research41.run(a.dataset)
